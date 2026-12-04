@@ -9,9 +9,31 @@ private let glassStroke = LinearGradient(
     endPoint: .bottomTrailing
 )
 
+#if compiler(>=6.2)
+@available(iOS 26.0, *)
+private func nativeGlass(tint: Color?) -> Glass {
+    if let tint { return Glass.regular.tint(tint.opacity(0.55)) }
+    return Glass.regular
+}
+#endif
+
 extension View {
-    /// Capa de cristal: material translúcido + borde especular de 0.5pt + sombra suave.
+    /// Liquid Glass nativo en iOS 26+; en iOS 17–25 usa materiales translúcidos con borde especular.
+    @ViewBuilder
     func glass<S: InsettableShape>(in shape: S, material: Material = .ultraThinMaterial, tint: Color? = nil) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            self.glassEffect(nativeGlass(tint: tint), in: shape)
+        } else {
+            legacyGlass(in: shape, material: material, tint: tint)
+        }
+        #else
+        legacyGlass(in: shape, material: material, tint: tint)
+        #endif
+    }
+
+    /// Capa de cristal (iOS 17–25): material translúcido + borde especular de 0.5pt + sombra suave.
+    fileprivate func legacyGlass<S: InsettableShape>(in shape: S, material: Material, tint: Color?) -> some View {
         background {
             ZStack {
                 shape.fill(material)
@@ -48,20 +70,45 @@ struct GlassIconButtonStyle: ButtonStyle {
     }
 }
 
-// MARK: - Fondo animado
+// MARK: - Fondo
 
+/// `calm == false`: manchas de color animadas (pantalla de bienvenida).
+/// `calm == true`: fondo casi negro y estático (sin animación, sin consumo extra).
 struct LiquidBackground: View {
+    var calm = false
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        ZStack {
+            calmBase
+            if !calm {
+                colorful.transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 1.2), value: calm)
+    }
+
+    private var calmBase: some View {
+        ZStack {
+            scheme == .dark
+                ? Color(red: 0.015, green: 0.015, blue: 0.025)
+                : Color(red: 0.95, green: 0.95, blue: 0.97)
+            // Un resplandor muy tenue y fijo para que el cristal tenga algo que refractar.
+            RadialGradient(
+                colors: [Color.indigo.opacity(scheme == .dark ? 0.16 : 0.10), Color.clear],
+                center: .top,
+                startRadius: 0,
+                endRadius: 420
+            )
+        }
+    }
+
+    private var colorful: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 24.0)) { context in
             let t = reduceMotion ? 0 : context.date.timeIntervalSinceReferenceDate
             GeometryReader { geo in
                 ZStack {
-                    scheme == .dark
-                        ? Color(red: 0.03, green: 0.04, blue: 0.10)
-                        : Color(red: 0.93, green: 0.95, blue: 1.0)
                     blob(.indigo, phase: 0.0, speed: 0.13, t: t, size: geo.size)
                     blob(.cyan, phase: 2.1, speed: 0.10, t: t, size: geo.size)
                     blob(.purple, phase: 4.2, speed: 0.12, t: t, size: geo.size)
@@ -82,15 +129,52 @@ struct LiquidBackground: View {
     }
 }
 
+/// Cierra el teclado desde cualquier vista.
+func hideKeyboard() {
+    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+}
+
 // MARK: - ViewModel
 
 @MainActor
 final class ChatViewModel: ObservableObject {
-    @Published var messages: [ChatMessage] = []
+    @Published var messages: [ChatMessage] = [] {
+        didSet { persistHistory() }
+    }
     @Published var input = ""
     @Published private(set) var isLoading = false
 
     private var task: Task<Void, Never>?
+
+    init() {
+        messages = Self.loadHistory()
+    }
+
+    // MARK: Historial en disco
+
+    private static var historyURL: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return base.appendingPathComponent("chat-history.json")
+    }
+
+    private static func loadHistory() -> [ChatMessage] {
+        guard
+            let data = try? Data(contentsOf: historyURL),
+            let items = try? JSONDecoder().decode([ChatMessage].self, from: data)
+        else { return [] }
+        return items
+    }
+
+    private func persistHistory() {
+        let items = Array(messages.filter { !$0.isError }.suffix(300))
+        let url = Self.historyURL
+        do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(items).write(to: url, options: .atomic)
+        } catch {
+            // Si no se puede guardar, la conversación sigue funcionando en memoria.
+        }
+    }
 
     func send(using settings: SettingsStore) {
         let text = input.trimmed
@@ -153,7 +237,7 @@ struct ContentView: View {
 
     var body: some View {
         ZStack {
-            LiquidBackground().ignoresSafeArea()
+            LiquidBackground(calm: !chat.messages.isEmpty).ignoresSafeArea()
             messagesList
         }
         .safeAreaInset(edge: .top, spacing: 0) { header }
@@ -169,7 +253,7 @@ struct ContentView: View {
     private var header: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Lauv")
+                Text("Lauv AI")
                     .font(.title3.weight(.bold))
                 Text("\(settings.provider.displayName) · \(settings.makeConfig().model)")
                     .font(.caption)
@@ -228,7 +312,8 @@ struct ContentView: View {
                 .padding(.vertical, 12)
                 .animation(.spring(response: 0.4, dampingFraction: 0.85), value: chat.messages.count)
             }
-            .scrollDismissesKeyboard(.interactively)
+            .scrollDismissesKeyboard(.immediately)
+            .simultaneousGesture(TapGesture().onEnded { _ in hideKeyboard() })
             .onChange(of: chat.messages.count) { _, _ in scrollToBottom(proxy) }
             .onChange(of: chat.isLoading) { _, _ in scrollToBottom(proxy) }
         }
@@ -300,7 +385,7 @@ struct EmptyStateView: View {
                 .frame(width: 84, height: 84)
                 .glass(in: Circle(), material: .thinMaterial)
 
-            Text("Hola, soy Mi IA")
+            Text("Hola, soy Lauv AI")
                 .font(.title2.weight(.bold))
 
             Text(needsKey
@@ -634,7 +719,7 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                LiquidBackground().ignoresSafeArea()
+                LiquidBackground(calm: true).ignoresSafeArea()
                 ScrollView {
                     VStack(spacing: 16) {
                         GlassCard(title: "Proveedor activo", icon: "bolt.horizontal.fill") {
@@ -682,7 +767,8 @@ struct SettingsView: View {
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
                 }
-                .scrollDismissesKeyboard(.interactively)
+                .scrollDismissesKeyboard(.immediately)
+                .simultaneousGesture(TapGesture().onEnded { _ in hideKeyboard() })
             }
             .navigationTitle("Ajustes")
             .navigationBarTitleDisplayMode(.inline)
