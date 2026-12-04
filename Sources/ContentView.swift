@@ -169,7 +169,7 @@ struct ContentView: View {
     private var header: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Mi IA")
+                Text("Lauv")
                     .font(.title3.weight(.bold))
                 Text("\(settings.provider.displayName) · \(settings.makeConfig().model)")
                     .font(.caption)
