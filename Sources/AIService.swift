@@ -3,30 +3,32 @@ import Foundation
 // MARK: - Errores
 
 enum AIError: LocalizedError {
-    case missingKey(AIProvider)
-    case invalidKey(AIProvider)
+    case missingKey(String)
+    case invalidKey(String)
     case rateLimited(String?)
-    case modelNotFound(String, String?)
+    case modelNotFound(String?)
     case badRequest(String)
+    case provider(String?)
     case server(Int, String?)
     case network(URLError)
     case blocked(String)
     case emptyResponse
-    case decoding
     case invalidURL
 
     var errorDescription: String? {
         switch self {
-        case .missingKey(let p):
-            return "Falta la API Key de \(p.displayName). Añádela en Ajustes."
-        case .invalidKey(let p):
-            return "La API Key de \(p.displayName) no es válida o no tiene permisos (401/403). Revísala en Ajustes."
+        case .missingKey(let label):
+            return "Falta la clave de \(label). Añádela en Ajustes."
+        case .invalidKey(let label):
+            return "La clave de \(label) no es válida o no tiene permisos (401/403). Revísala en Ajustes."
         case .rateLimited(let detail):
             return "Cuota o límite de peticiones excedido (429). Espera un momento e inténtalo de nuevo." + Self.suffix(detail)
-        case .modelNotFound(let model, let detail):
-            return "El modelo «\(model)» no existe, fue retirado o no está disponible con tu clave (404). Pulsa «Cargar modelos disponibles» en Ajustes y elige otro." + Self.suffix(detail)
+        case .modelNotFound(let detail):
+            return "Este modelo no existe, fue retirado o no está disponible con tu clave (404). Puedes indicar otro identificador en Ajustes › Avanzado." + Self.suffix(detail)
         case .badRequest(let detail):
-            return "Solicitud rechazada por el proveedor: \(detail)"
+            return "Solicitud rechazada: \(detail)"
+        case .provider(let detail):
+            return "El proveedor devolvió un error." + Self.suffix(detail)
         case .server(let code, let detail):
             return "El servidor devolvió un error (\(code))." + Self.suffix(detail)
         case .network(let error):
@@ -39,13 +41,11 @@ enum AIError: LocalizedError {
                 return "Error de red: \(error.localizedDescription)"
             }
         case .blocked(let reason):
-            return "El proveedor bloqueó la respuesta (\(reason))."
+            return "La respuesta fue bloqueada (\(reason))."
         case .emptyResponse:
-            return "El proveedor devolvió una respuesta vacía."
-        case .decoding:
-            return "No se pudo interpretar la respuesta del proveedor."
+            return "Se recibió una respuesta vacía."
         case .invalidURL:
-            return "El nombre del modelo no es válido."
+            return "El identificador del modelo no es válido."
         }
     }
 
@@ -57,11 +57,17 @@ enum AIError: LocalizedError {
 
 // MARK: - Servicio
 
+private enum StreamFormat {
+    case openAI      // OpenRouter y API directa de Lyra: SSE compatible con OpenAI
+    case anthropic   // API directa de Cignus
+    case gemini      // API directa de Orion (streamGenerateContent?alt=sse)
+}
+
 struct AIService: Sendable {
     static let shared = AIService(session: makeSession())
 
     private let session: URLSession
-    private static let temperature = 0.7
+    private static let anthropicMaxTokens = 4096
 
     init(session: URLSession) {
         self.session = session
@@ -69,207 +75,287 @@ struct AIService: Sendable {
 
     private static func makeSession() -> URLSession {
         let configuration = URLSessionConfiguration.default
-        configuration.timeoutIntervalForRequest = 60
-        configuration.timeoutIntervalForResource = 120
+        configuration.timeoutIntervalForRequest = 60     // tiempo máximo SIN recibir datos
+        configuration.timeoutIntervalForResource = 600
         configuration.waitsForConnectivity = false
         return URLSession(configuration: configuration)
     }
 
-    /// Envía el historial reciente y devuelve la respuesta del asistente.
-    func reply(history: [ChatMessage], config: AIConfig) async throws -> String {
-        let key = config.apiKey.trimmed
-        guard !key.isEmpty else { throw AIError.missingKey(config.provider) }
+    // MARK: API pública
 
-        let turns = Array(history.filter { !$0.isError }.suffix(max(1, config.historyLimit)))
+    /// Devuelve los fragmentos de texto según llegan (streaming token a token).
+    func stream(history: [ChatMessage], config: AIConfig) -> AsyncThrowingStream<String, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    let key = config.apiKey.trimmed
+                    guard !key.isEmpty else { throw AIError.missingKey(config.keyLabel) }
 
-        switch config.provider {
-        case .groq:
-            return try await groqReply(turns: turns, key: key, config: config)
-        case .gemini:
-            return try await geminiReply(turns: turns, key: key, config: config)
+                    let turns = Self.prepareTurns(history, limit: config.historyLimit)
+                    guard !turns.isEmpty else { throw AIError.emptyResponse }
+
+                    let (request, format) = try Self.buildRequest(turns: turns, key: key, config: config)
+                    try await self.consume(request, format: format, config: config) { text in
+                        _ = continuation.yield(text)
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
         }
     }
 
-    // MARK: Groq
+    // MARK: Preparación del historial
 
-    private func groqReply(turns: [ChatMessage], key: String, config: AIConfig) async throws -> String {
-        var messages: [GroqMessage] = []
-        let system = config.systemPrompt.trimmed
-        if !system.isEmpty {
-            messages.append(GroqMessage(role: "system", content: system))
+    /// Quita errores y mensajes vacíos, recorta al límite, exige empezar por "user"
+    /// y fusiona turnos consecutivos del mismo rol (Cignus y Orion lo requieren).
+    private static func prepareTurns(_ history: [ChatMessage], limit: Int) -> [ChatMessage] {
+        let usable = history.filter { message in
+            !message.isError && !(message.text.trimmed.isEmpty && message.images.isEmpty)
         }
-        messages += turns.map { GroqMessage(role: $0.role.rawValue, content: $0.text) }
+        var turns = Array(usable.suffix(max(1, limit)))
+        while turns.first?.role == .assistant { turns.removeFirst() }
 
-        let body = GroqChatRequest(model: config.model, messages: messages, temperature: Self.temperature)
-
-        guard let url = URL(string: "https://api.groq.com/openai/v1/chat/completions") else {
-            throw AIError.invalidURL
-        }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(body)
-
-        let data = try await perform(request, provider: .groq, model: config.model)
-        let decoded = try decode(GroqChatResponse.self, from: data)
-
-        guard let text = decoded.choices.first?.message.content?.trimmed, !text.isEmpty else {
-            throw AIError.emptyResponse
-        }
-        return text
-    }
-
-    // MARK: Gemini
-
-    private func geminiReply(turns: [ChatMessage], key: String, config: AIConfig) async throws -> String {
-        // Gemini usa los roles "user" y "model", y conviene que alternen y empiecen por "user".
-        var contents: [GeminiContent] = []
+        var merged: [ChatMessage] = []
         for turn in turns {
-            let role = turn.role == .user ? "user" : "model"
-            if let last = contents.last, last.role == role, let previous = last.parts.first?.text {
-                contents[contents.count - 1] = GeminiContent(
-                    role: role,
-                    parts: [GeminiPart(text: previous + "\n\n" + turn.text)]
-                )
+            if var last = merged.last, last.role == turn.role {
+                last.text = [last.text, turn.text].filter { !$0.isEmpty }.joined(separator: "\n\n")
+                last.images += turn.images
+                merged[merged.count - 1] = last
             } else {
-                contents.append(GeminiContent(role: role, parts: [GeminiPart(text: turn.text)]))
+                merged.append(turn)
             }
         }
-        while contents.first?.role == "model" {
-            contents.removeFirst()
-        }
-        guard !contents.isEmpty else { throw AIError.emptyResponse }
-
-        let system = config.systemPrompt.trimmed
-        let body = GeminiRequest(
-            contents: contents,
-            systemInstruction: system.isEmpty ? nil : GeminiContent(role: nil, parts: [GeminiPart(text: system)]),
-            generationConfig: GeminiGenerationConfig(temperature: Self.temperature)
-        )
-
-        let modelName = config.model.hasPrefix("models/") ? String(config.model.dropFirst("models/".count)) : config.model
-        guard
-            let encoded = modelName.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
-            let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(encoded):generateContent")
-        else {
-            throw AIError.invalidURL
-        }
-
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue(key, forHTTPHeaderField: "x-goog-api-key")   // la clave va en cabecera, no en la URL
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(body)
-
-        let data = try await perform(request, provider: .gemini, model: modelName)
-        let decoded = try decode(GeminiResponse.self, from: data)
-
-        if let reason = decoded.promptFeedback?.blockReason {
-            throw AIError.blocked(reason)
-        }
-        guard let candidate = decoded.candidates?.first else {
-            throw AIError.emptyResponse
-        }
-        let text = (candidate.content?.parts ?? []).compactMap { $0.text }.joined().trimmed
-        if text.isEmpty {
-            if let finish = candidate.finishReason, finish != "STOP" {
-                throw AIError.blocked(finish)
-            }
-            throw AIError.emptyResponse
-        }
-        return text
+        return merged
     }
 
-    // MARK: Modelos disponibles
+    // MARK: Construcción de peticiones
 
-    /// Pide al proveedor la lista de modelos de chat disponibles para esta clave.
-    func availableModels(provider: AIProvider, key: String) async throws -> [String] {
-        let key = key.trimmed
-        guard !key.isEmpty else { throw AIError.missingKey(provider) }
+    private static func buildRequest(turns: [ChatMessage], key: String, config: AIConfig) throws -> (URLRequest, StreamFormat) {
+        let system = config.systemPrompt.trimmed
 
-        switch provider {
-        case .groq:
-            guard let url = URL(string: "https://api.groq.com/openai/v1/models") else { throw AIError.invalidURL }
-            var request = URLRequest(url: url)
-            request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-            let data = try await perform(request, provider: .groq, model: "")
-            let decoded = try decode(GroqModelsResponse.self, from: data)
-            let excluded = ["whisper", "tts", "orpheus", "guard", "embed", "compound"]
-            return decoded.data.map { $0.id }
-                .filter { id in !excluded.contains { id.lowercased().contains($0) } }
-                .sorted()
+        switch (config.mode, config.family) {
+        case (.openRouter, _):
+            let request = try makeRequest(
+                url: "https://openrouter.ai/api/v1/chat/completions",
+                headers: [
+                    "Authorization": "Bearer \(key)",
+                    "X-Title": "Lauv AI"
+                ],
+                body: openAIBody(turns: turns, system: system, model: config.model)
+            )
+            return (request, .openAI)
 
-        case .gemini:
-            guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200") else {
+        case (.direct, .chatgpt):
+            let request = try makeRequest(
+                url: "https://api.openai.com/v1/chat/completions",
+                headers: ["Authorization": "Bearer \(key)"],
+                body: openAIBody(turns: turns, system: system, model: config.model)
+            )
+            return (request, .openAI)
+
+        case (.direct, .claude):
+            let request = try makeRequest(
+                url: "https://api.anthropic.com/v1/messages",
+                headers: ["x-api-key": key, "anthropic-version": "2023-06-01"],
+                body: anthropicBody(turns: turns, system: system, model: config.model)
+            )
+            return (request, .anthropic)
+
+        case (.direct, .gemini):
+            let name = config.model.hasPrefix("models/") ? String(config.model.dropFirst("models/".count)) : config.model
+            guard let encoded = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else {
                 throw AIError.invalidURL
             }
-            var request = URLRequest(url: url)
-            request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
-            let data = try await perform(request, provider: .gemini, model: "")
-            let decoded = try decode(GeminiModelsResponse.self, from: data)
-            let excluded = ["image", "tts", "live", "embedding", "robotics", "computer-use", "transcribe", "omni", "veo", "imagen"]
-            return (decoded.models ?? [])
-                .filter { $0.supportedGenerationMethods?.contains("generateContent") == true }
-                .map { $0.name.hasPrefix("models/") ? String($0.name.dropFirst("models/".count)) : $0.name }
-                .filter { name in name.hasPrefix("gemini") && !excluded.contains { word in name.contains(word) } }
-                .sorted()
+            let request = try makeRequest(
+                url: "https://generativelanguage.googleapis.com/v1beta/models/\(encoded):streamGenerateContent?alt=sse",
+                headers: ["x-goog-api-key": key],   // la clave va en cabecera, no en la URL
+                body: geminiBody(turns: turns, system: system)
+            )
+            return (request, .gemini)
         }
     }
 
-    // MARK: Red y errores
+    private static func makeRequest(url: String, headers: [String: String], body: [String: Any]) throws -> URLRequest {
+        guard let url = URL(string: url) else { throw AIError.invalidURL }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        return request
+    }
 
-    private func perform(_ request: URLRequest, provider: AIProvider, model: String) async throws -> Data {
-        do {
-            let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse else { throw AIError.decoding }
-            guard (200..<300).contains(http.statusCode) else {
-                throw mapError(status: http.statusCode, data: data, provider: provider, model: model)
+    private static func openAIBody(turns: [ChatMessage], system: String, model: String) -> [String: Any] {
+        var messages: [[String: Any]] = []
+        if !system.isEmpty { messages.append(["role": "system", "content": system]) }
+
+        for turn in turns {
+            if turn.images.isEmpty {
+                messages.append(["role": turn.role.rawValue, "content": turn.text])
+            } else {
+                var parts: [[String: Any]] = []
+                if !turn.text.isEmpty { parts.append(["type": "text", "text": turn.text]) }
+                for image in turn.images {
+                    parts.append([
+                        "type": "image_url",
+                        "image_url": ["url": "data:image/jpeg;base64,\(image.base64EncodedString())"]
+                    ])
+                }
+                messages.append(["role": turn.role.rawValue, "content": parts])
             }
-            return data
+        }
+        return ["model": model, "messages": messages, "stream": true]
+    }
+
+    private static func anthropicBody(turns: [ChatMessage], system: String, model: String) -> [String: Any] {
+        let messages: [[String: Any]] = turns.map { turn in
+            var blocks: [[String: Any]] = []
+            for image in turn.images {
+                blocks.append([
+                    "type": "image",
+                    "source": ["type": "base64", "media_type": "image/jpeg", "data": image.base64EncodedString()]
+                ])
+            }
+            if !turn.text.isEmpty { blocks.append(["type": "text", "text": turn.text]) }
+            return ["role": turn.role.rawValue, "content": blocks]
+        }
+        var body: [String: Any] = [
+            "model": model,
+            "max_tokens": anthropicMaxTokens,
+            "stream": true,
+            "messages": messages
+        ]
+        if !system.isEmpty { body["system"] = system }
+        return body
+    }
+
+    private static func geminiBody(turns: [ChatMessage], system: String) -> [String: Any] {
+        let contents: [[String: Any]] = turns.map { turn in
+            var parts: [[String: Any]] = []
+            for image in turn.images {
+                parts.append(["inlineData": ["mimeType": "image/jpeg", "data": image.base64EncodedString()]])
+            }
+            if !turn.text.isEmpty { parts.append(["text": turn.text]) }
+            return ["role": turn.role == .user ? "user" : "model", "parts": parts]
+        }
+        var body: [String: Any] = ["contents": contents]
+        if !system.isEmpty { body["systemInstruction"] = ["parts": [["text": system]]] }
+        return body
+    }
+
+    // MARK: Lectura del stream (SSE)
+
+    private func consume(
+        _ request: URLRequest,
+        format: StreamFormat,
+        config: AIConfig,
+        onText: @escaping (String) -> Void
+    ) async throws {
+        do {
+            let (bytes, response) = try await session.bytes(for: request)
+            guard let http = response as? HTTPURLResponse else { throw AIError.emptyResponse }
+
+            guard (200..<300).contains(http.statusCode) else {
+                var data = Data()
+                for try await byte in bytes {
+                    data.append(byte)
+                    if data.count > 8_000 { break }
+                }
+                throw Self.mapError(status: http.statusCode, data: data, label: config.keyLabel)
+            }
+
+            var receivedText = false
+            for try await line in bytes.lines {
+                try Task.checkCancellation()
+                guard line.hasPrefix("data:") else { continue }   // ignora "event:" y comentarios
+                let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                if payload == "[DONE]" { break }
+                guard
+                    let data = payload.data(using: .utf8),
+                    let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+                else { continue }
+
+                if let text = try Self.extractText(from: json, format: format), !text.isEmpty {
+                    receivedText = true
+                    onText(text)
+                }
+            }
+            if !receivedText { throw AIError.emptyResponse }
         } catch let error as URLError {
             if error.code == .cancelled { throw CancellationError() }
             throw AIError.network(error)
         }
     }
 
-    private func mapError(status: Int, data: Data, provider: AIProvider, model: String) -> AIError {
-        let message = errorMessage(from: data, provider: provider)
+    private static func extractText(from json: [String: Any], format: StreamFormat) throws -> String? {
+        switch format {
+        case .openAI:
+            if let error = json["error"] { throw AIError.provider(message(from: error)) }
+            guard
+                let choices = json["choices"] as? [[String: Any]],
+                let delta = choices.first?["delta"] as? [String: Any]
+            else { return nil }
+            return delta["content"] as? String
+
+        case .anthropic:
+            let type = json["type"] as? String
+            if type == "error" { throw AIError.provider(message(from: json["error"])) }
+            guard
+                type == "content_block_delta",
+                let delta = json["delta"] as? [String: Any],
+                delta["type"] as? String == "text_delta"
+            else { return nil }
+            return delta["text"] as? String
+
+        case .gemini:
+            if let error = json["error"] { throw AIError.provider(message(from: error)) }
+            if let feedback = json["promptFeedback"] as? [String: Any],
+               let reason = feedback["blockReason"] as? String {
+                throw AIError.blocked(reason)
+            }
+            guard let candidate = (json["candidates"] as? [[String: Any]])?.first else { return nil }
+            let parts = ((candidate["content"] as? [String: Any])?["parts"] as? [[String: Any]]) ?? []
+            let text = parts.compactMap { $0["text"] as? String }.joined()
+            if text.isEmpty,
+               let finish = candidate["finishReason"] as? String,
+               finish != "STOP", finish != "MAX_TOKENS" {
+                throw AIError.blocked(finish)
+            }
+            return text
+        }
+    }
+
+    // MARK: Errores HTTP
+
+    private static func message(from value: Any?) -> String? {
+        if let text = value as? String { return text }
+        if let dict = value as? [String: Any] { return dict["message"] as? String }
+        return nil
+    }
+
+    private static func mapError(status: Int, data: Data, label: String) -> AIError {
+        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        let detail = message(from: json?["error"])
+
         switch status {
         case 401, 403:
-            return .invalidKey(provider)
+            return .invalidKey(label)
         case 429:
-            return .rateLimited(message)
+            return .rateLimited(detail)
         case 404:
-            return .modelNotFound(model, message)
+            return .modelNotFound(detail)
         case 400:
-            // Gemini responde 400 (no 401) cuando la clave es inválida.
-            if provider == .gemini, let message, message.lowercased().contains("api key") {
-                return .invalidKey(provider)
-            }
-            return .badRequest(message ?? "petición no válida")
+            // Orion responde 400 (no 401) cuando la clave es inválida.
+            if let detail, detail.lowercased().contains("api key") { return .invalidKey(label) }
+            return .badRequest(detail ?? "petición no válida")
+        case 402:
+            return .badRequest(detail ?? "saldo insuficiente")
         default:
-            return .server(status, message)
-        }
-    }
-
-    private func errorMessage(from data: Data, provider: AIProvider) -> String? {
-        let decoder = JSONDecoder()
-        switch provider {
-        case .groq:
-            return (try? decoder.decode(GroqErrorResponse.self, from: data))?.error.message
-        case .gemini:
-            return (try? decoder.decode(GeminiErrorResponse.self, from: data))?.error.message
-        }
-    }
-
-    private func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        do {
-            return try decoder.decode(type, from: data)
-        } catch {
-            throw AIError.decoding
+            return .server(status, detail)
         }
     }
 }
