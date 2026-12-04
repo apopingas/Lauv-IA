@@ -54,13 +54,13 @@ enum AIProvider: String, CaseIterable, Identifiable {
 
 // MARK: - Mensajes de la UI
 
-enum ChatRole: String {
+enum ChatRole: String, Codable {
     case user
     case assistant
 }
 
-struct ChatMessage: Identifiable, Equatable, Sendable {
-    let id = UUID()
+struct ChatMessage: Identifiable, Equatable, Sendable, Codable {
+    var id = UUID()
     let role: ChatRole
     var text: String
     var isError = false
@@ -226,6 +226,10 @@ enum KeychainStore {
 
 final class SettingsStore: ObservableObject {
     static let defaultSystemPrompt =
+        "Tu nombre es Lauv AI. Eres un asistente personal útil, claro y conciso. Si te preguntan quién eres, responde que eres Lauv AI. Responde siempre en el idioma del usuario."
+
+    /// Prompt por defecto de versiones anteriores; si es el que está guardado, se actualiza al nuevo.
+    private static let legacySystemPrompt =
         "Eres Mi IA, un asistente útil, claro y conciso. Responde siempre en el idioma del usuario."
 
     @Published var provider: AIProvider {
@@ -264,7 +268,8 @@ final class SettingsStore: ObservableObject {
         }
         groqModel = stored("miia.groqModel", .groq)
         geminiModel = stored("miia.geminiModel", .gemini)
-        systemPrompt = d.string(forKey: "miia.systemPrompt") ?? SettingsStore.defaultSystemPrompt
+        let savedPrompt = d.string(forKey: "miia.systemPrompt") ?? SettingsStore.defaultSystemPrompt
+        systemPrompt = savedPrompt == SettingsStore.legacySystemPrompt ? SettingsStore.defaultSystemPrompt : savedPrompt
         historyLimit = (d.object(forKey: "miia.historyLimit") as? Int) ?? 20
         d.set(true, forKey: "miia.modelsMigrated2")
         d.set(groqModel, forKey: "miia.groqModel")
