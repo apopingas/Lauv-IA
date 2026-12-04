@@ -22,8 +22,8 @@ jobs:
         run: |
           set -o pipefail
           xcodebuild \
-            -project MiIA.xcodeproj \
-            -scheme MiIA \
+            -project LauvAI.xcodeproj \
+            -scheme LauvAI \
             -configuration Release \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
@@ -37,13 +37,13 @@ jobs:
       - name: Empaquetar .ipa
         run: |
           mkdir -p Payload
-          cp -R build/Build/Products/Release-iphoneos/MiIA.app Payload/
-          zip -qry MiIA.ipa Payload
-          ls -lh MiIA.ipa
+          cp -R build/Build/Products/Release-iphoneos/LauvAI.app Payload/
+          zip -qry LauvAI.ipa Payload
+          ls -lh LauvAI.ipa
 
       - name: Subir artefacto
         uses: actions/upload-artifact@v4
         with:
-          name: MiIA-ipa
-          path: MiIA.ipa
+          name: LauvAI-ipa
+          path: LauvAI.ipa
           if-no-files-found: error
