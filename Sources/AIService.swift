@@ -212,7 +212,7 @@ struct AIService: Sendable {
             return (decoded.models ?? [])
                 .filter { $0.supportedGenerationMethods?.contains("generateContent") == true }
                 .map { $0.name.hasPrefix("models/") ? String($0.name.dropFirst("models/".count)) : $0.name }
-                .filter { $0.hasPrefix("gemini") && !excluded.contains { word in $0.contains(word) } }
+                .filter { name in name.hasPrefix("gemini") && !excluded.contains { word in name.contains(word) } }
                 .sorted()
         }
     }
