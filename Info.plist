@@ -26,11 +26,21 @@
 	<true/>
 	<key>MinimumOSVersion</key>
 	<string>17.0</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Lauv AI usa la cámara para que puedas adjuntar fotos a tus mensajes.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Lauv AI usa el micrófono para dictar mensajes y, más adelante, para conversar por voz.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Lauv AI usa el reconocimiento de voz para convertir tu dictado en texto.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
 		<false/>
 	</dict>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+	</array>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UIRequiredDeviceCapabilities</key>
