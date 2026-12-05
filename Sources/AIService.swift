@@ -74,15 +74,32 @@ struct AIService: Sendable {
 
     private static func makeSession() -> URLSession {
         let configuration = URLSessionConfiguration.default
-        configuration.timeoutIntervalForRequest = 60     // tiempo máximo SIN recibir datos
+        configuration.timeoutIntervalForRequest = 120    // tiempo máximo de espera de la respuesta
         configuration.timeoutIntervalForResource = 600
         configuration.waitsForConnectivity = false
         return URLSession(configuration: configuration)
     }
 
-    // MARK: Respuesta en streaming
+    // MARK: Respuesta
 
-    /// Devuelve los fragmentos de texto según llegan (token a token).
+    /// Envía el historial reciente y devuelve la respuesta completa del asistente.
+    func reply(history: [ChatMessage], config: AIConfig) async throws -> String {
+        let key = config.apiKey.trimmed
+        guard !key.isEmpty else { throw AIError.missingKey(config.provider) }
+
+        let turns = Self.prepareTurns(
+            history,
+            limit: config.historyLimit,
+            allowImages: config.provider.supportsImages
+        )
+        guard !turns.isEmpty else { throw AIError.emptyResponse }
+
+        let request = try Self.buildRequest(turns: turns, key: key, config: config, stream: false)
+        let data = try await perform(request, provider: config.provider, model: Self.geminiModelName(config.model))
+        return try Self.extractReply(from: data, provider: config.provider)
+    }
+
+    /// Devuelve los fragmentos de texto según llegan (streaming).
     func stream(history: [ChatMessage], config: AIConfig) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
@@ -97,7 +114,8 @@ struct AIService: Sendable {
                     )
                     guard !turns.isEmpty else { throw AIError.emptyResponse }
 
-                    let (request, format) = try Self.buildRequest(turns: turns, key: key, config: config)
+                    let request = try Self.buildRequest(turns: turns, key: key, config: config, stream: true)
+                    let format: StreamFormat = config.provider == .groq ? .openAI : .gemini
                     try await self.consume(request, format: format, config: config) { text in
                         _ = continuation.yield(text)
                     }
@@ -110,7 +128,57 @@ struct AIService: Sendable {
         }
     }
 
+    /// Genera un título corto para un chat a partir de su primer mensaje (y el inicio de la respuesta).
+    /// Es una petición pequeña: no envía imágenes ni el resto del historial.
+    func title(userText: String, hasImages: Bool, assistantText: String, config: AIConfig) async throws -> String {
+        let cleanUser = userText.trimmed
+        let userPart = cleanUser.isEmpty
+            ? (hasImages ? "(el usuario adjuntó una imagen sin texto)" : "")
+            : String(cleanUser.prefix(400))
+        let replyPart = String(
+            assistantText
+                .replacingOccurrences(of: "*", with: "")
+                .replacingOccurrences(of: "#", with: "")
+                .trimmed
+                .prefix(200)
+        )
+
+        let prompt = """
+        Genera un título muy corto (máximo 5 palabras) para esta conversación de chat. \
+        Debe resumir el tema, estar en el mismo idioma que el usuario, sin comillas, sin punto final y sin emojis. \
+        Responde únicamente con el título.
+
+        Primer mensaje del usuario: \(userPart)
+        Inicio de la respuesta: \(replyPart)
+        """
+
+        let titleConfig = AIConfig(
+            provider: config.provider,
+            apiKey: config.apiKey,
+            model: config.model,
+            systemPrompt: "Eres un generador de títulos breves para conversaciones.",
+            historyLimit: 1
+        )
+        let raw = try await reply(history: [ChatMessage(role: .user, text: prompt)], config: titleConfig)
+        return Self.cleanTitle(raw)
+    }
+
+    private static func cleanTitle(_ raw: String) -> String {
+        var title = raw.components(separatedBy: .newlines).first(where: { !$0.trimmed.isEmpty }) ?? ""
+        title = title.trimmingCharacters(in: CharacterSet(charactersIn: "\"“”«»'`*#_ "))
+        title = title.trimmingCharacters(in: CharacterSet(charactersIn: ".: ")).trimmed
+        title = title.split(separator: " ").prefix(7).joined(separator: " ")
+        if title.count > 50 { title = String(title.prefix(50)) + "…" }
+        guard let first = title.first else { return "" }
+        return first.uppercased() + title.dropFirst()
+    }
+
     // MARK: Preparación del historial
+
+    /// Las imágenes se reenvían solo mientras la conversación siga sobre ellas: en el mensaje donde se
+    /// adjuntan y en las siguientes preguntas (`imageContextTurns` turnos). Después se sustituyen por una
+    /// nota de texto; el contexto queda guardado en la propia respuesta del asistente.
+    private static let imageContextTurns = 4
 
     /// Quita errores y mensajes vacíos, recorta al límite, exige empezar por "user"
     /// y fusiona turnos consecutivos del mismo rol (Gemini lo requiere).
@@ -136,12 +204,26 @@ struct AIService: Sendable {
                 merged.append(turn)
             }
         }
-        return merged
+        return dropStaleImages(merged)
+    }
+
+    private static func dropStaleImages(_ turns: [ChatMessage]) -> [ChatMessage] {
+        guard let lastImageIndex = turns.lastIndex(where: { !$0.images.isEmpty }) else { return turns }
+        let stillActive = turns.count - 1 - lastImageIndex <= imageContextTurns
+
+        var result = turns
+        for index in result.indices where !result[index].images.isEmpty {
+            if stillActive && index == lastImageIndex { continue }
+            let note = "[Se adjuntó una imagen en este mensaje; no se reenvía para ahorrar tokens.]"
+            result[index].images = []
+            result[index].text = result[index].text.isEmpty ? note : result[index].text + "\n" + note
+        }
+        return result
     }
 
     // MARK: Construcción de peticiones
 
-    private static func buildRequest(turns: [ChatMessage], key: String, config: AIConfig) throws -> (URLRequest, StreamFormat) {
+    private static func buildRequest(turns: [ChatMessage], key: String, config: AIConfig, stream: Bool) throws -> URLRequest {
         let system = config.systemPrompt.trimmed
 
         switch config.provider {
@@ -151,18 +233,18 @@ struct AIService: Sendable {
             for turn in turns {
                 messages.append(["role": turn.role.rawValue, "content": turn.text])
             }
-            let body: [String: Any] = [
+            var body: [String: Any] = [
                 "model": config.model,
                 "messages": messages,
-                "temperature": temperature,
-                "stream": true
+                "temperature": temperature
             ]
-            let request = try makeRequest(
+            if stream { body["stream"] = true }
+            return try makeRequest(
                 url: "https://api.groq.com/openai/v1/chat/completions",
                 headers: ["Authorization": "Bearer \(key)"],
-                body: body
+                body: body,
+                stream: stream
             )
-            return (request, .openAI)
 
         case .gemini:
             let name = geminiModelName(config.model)
@@ -184,12 +266,13 @@ struct AIService: Sendable {
             ]
             if !system.isEmpty { body["systemInstruction"] = ["parts": [["text": system]]] }
 
-            let request = try makeRequest(
-                url: "https://generativelanguage.googleapis.com/v1beta/models/\(encoded):streamGenerateContent?alt=sse",
+            let method = stream ? "streamGenerateContent?alt=sse" : "generateContent"
+            return try makeRequest(
+                url: "https://generativelanguage.googleapis.com/v1beta/models/\(encoded):\(method)",
                 headers: ["x-goog-api-key": key],   // la clave va en cabecera, no en la URL
-                body: body
+                body: body,
+                stream: stream
             )
-            return (request, .gemini)
         }
     }
 
@@ -197,18 +280,54 @@ struct AIService: Sendable {
         model.hasPrefix("models/") ? String(model.dropFirst("models/".count)) : model
     }
 
-    private static func makeRequest(url: String, headers: [String: String], body: [String: Any]) throws -> URLRequest {
+    private static func makeRequest(url: String, headers: [String: String], body: [String: Any], stream: Bool) throws -> URLRequest {
         guard let url = URL(string: url) else { throw AIError.invalidURL }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        request.setValue(stream ? "text/event-stream" : "application/json", forHTTPHeaderField: "Accept")
         for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         return request
     }
 
-    // MARK: Lectura del stream (SSE)
+    // MARK: Lectura de la respuesta
+
+    private static func extractReply(from data: Data, provider: AIProvider) throws -> String {
+        guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            throw AIError.emptyResponse
+        }
+        if let error = json["error"] { throw AIError.provider(message(from: error)) }
+
+        switch provider {
+        case .groq:
+            let choices = json["choices"] as? [[String: Any]]
+            let reply = choices?.first?["message"] as? [String: Any]
+            let text = (reply?["content"] as? String)?.trimmed ?? ""
+            guard !text.isEmpty else { throw AIError.emptyResponse }
+            return text
+
+        case .gemini:
+            if let feedback = json["promptFeedback"] as? [String: Any],
+               let reason = feedback["blockReason"] as? String {
+                throw AIError.blocked(reason)
+            }
+            guard let candidate = (json["candidates"] as? [[String: Any]])?.first else {
+                throw AIError.emptyResponse
+            }
+            let parts = ((candidate["content"] as? [String: Any])?["parts"] as? [[String: Any]]) ?? []
+            let text = parts.compactMap { $0["text"] as? String }.joined().trimmed
+            if text.isEmpty {
+                if let finish = candidate["finishReason"] as? String, finish != "STOP", finish != "MAX_TOKENS" {
+                    throw AIError.blocked(finish)
+                }
+                throw AIError.emptyResponse
+            }
+            return text
+        }
+    }
+
+    // MARK: Lectura del streaming (SSE)
 
     private func consume(
         _ request: URLRequest,
@@ -245,7 +364,7 @@ struct AIService: Sendable {
                     let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
                 else { continue }
 
-                if let text = try Self.extractText(from: json, format: format), !text.isEmpty {
+                if let text = try Self.extractStreamText(from: json, format: format), !text.isEmpty {
                     receivedText = true
                     onText(text)
                 }
@@ -257,7 +376,7 @@ struct AIService: Sendable {
         }
     }
 
-    private static func extractText(from json: [String: Any], format: StreamFormat) throws -> String? {
+    private static func extractStreamText(from json: [String: Any], format: StreamFormat) throws -> String? {
         switch format {
         case .openAI:
             if let error = json["error"] { throw AIError.provider(message(from: error)) }
