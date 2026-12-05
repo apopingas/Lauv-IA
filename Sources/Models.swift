@@ -40,7 +40,7 @@ enum ModelFamily: String, CaseIterable, Identifiable {
     /// Identificador cuando se usa OpenRouter.
     var openRouterModelID: String {
         switch self {
-        case .gemini: return "google/gemini-2.5-pro"
+        case .gemini: return "google/gemini-3.8-flash"
         case .chatgpt: return "openai/gpt-4o"
         case .claude: return "anthropic/claude-sonnet-4.6"
         }
@@ -49,7 +49,7 @@ enum ModelFamily: String, CaseIterable, Identifiable {
     /// Identificador cuando se usa la API directa del fabricante.
     var directModelID: String {
         switch self {
-        case .gemini: return "gemini-2.5-pro"
+        case .gemini: return "gemini-3.8-flash"
         case .chatgpt: return "gpt-4o"
         case .claude: return "claude-sonnet-4-6"
         }
@@ -130,6 +130,7 @@ struct AIConfig: Sendable {
     let model: String
     let systemPrompt: String
     let historyLimit: Int
+    let maxTokens: Int
 
     /// Nombre que se usa en los mensajes de error (nunca el nombre comercial).
     var keyLabel: String {
@@ -231,6 +232,11 @@ final class SettingsStore: ObservableObject {
     @Published var historyLimit: Int {
         didSet { UserDefaults.standard.set(historyLimit, forKey: "lauv.historyLimit") }
     }
+    /// Longitud máxima de cada respuesta. Un valor explícito evita que OpenRouter reserve
+    /// saldo para el máximo del modelo (hasta 65 536 tokens) y rechace la petición.
+    @Published var maxTokens: Int {
+        didSet { UserDefaults.standard.set(maxTokens, forKey: "lauv.maxTokens") }
+    }
 
     init() {
         let d = UserDefaults.standard
@@ -243,6 +249,7 @@ final class SettingsStore: ObservableObject {
         modelOverrides = (d.dictionary(forKey: "lauv.modelOverrides") as? [String: String]) ?? [:]
         systemPrompt = d.string(forKey: "lauv.systemPrompt") ?? SettingsStore.defaultSystemPrompt
         historyLimit = (d.object(forKey: "lauv.historyLimit") as? Int) ?? 20
+        maxTokens = (d.object(forKey: "lauv.maxTokens") as? Int) ?? 4096
     }
 
     func key(for family: ModelFamily) -> String {
@@ -283,7 +290,8 @@ final class SettingsStore: ObservableObject {
             apiKey: key,
             model: custom.isEmpty ? fallback : custom,
             systemPrompt: systemPrompt,
-            historyLimit: historyLimit
+            historyLimit: historyLimit,
+            maxTokens: maxTokens
         )
     }
 }
