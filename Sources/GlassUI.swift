@@ -63,6 +63,7 @@ struct GlassIconButtonStyle: ButtonStyle {
         configuration.label
             .font(.system(size: 16, weight: .semibold))
             .frame(width: 40, height: 40)
+            .contentShape(Circle())   // todo el círculo responde al toque, no solo el icono
             .glass(in: Circle())
             .scaleEffect(configuration.isPressed ? 0.92 : 1)
             .animation(.spring(response: 0.25, dampingFraction: 0.7), value: configuration.isPressed)
@@ -136,6 +137,7 @@ struct LiquidBackground: View {
                     blob(.purple, phase: 4.2, speed: 0.12, t: t, size: geo.size)
                     blob(.pink, phase: 5.4, speed: 0.09, t: t, size: geo.size)
                 }
+                .drawingGroup()   // compone las manchas en una sola pasada de GPU
             }
         }
     }
