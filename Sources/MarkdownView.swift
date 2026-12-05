@@ -9,14 +9,30 @@ enum MDBlock {
     case numbered(String, String)
     case quote(String)
     case code(String)
+    case table(header: [String], rows: [[String]])
+    case rule
 }
 
 enum MarkdownParser {
+    /// Convierte etiquetas <br> (que algunos modelos escriben en tablas y listas) en saltos de línea.
+    static func clean(_ text: String) -> String {
+        text.replacingOccurrences(
+            of: "<br\\s*/?>",
+            with: "\n",
+            options: [.regularExpression, .caseInsensitive]
+        )
+    }
+
     static func parse(_ text: String) -> [MDBlock] {
+        let lines = text
+            .components(separatedBy: "\n")
+            .map { $0.replacingOccurrences(of: "\r", with: "") }
+
         var blocks: [MDBlock] = []
         var paragraph: [String] = []
         var code: [String] = []
         var inCode = false
+        var index = 0
 
         func flushParagraph() {
             if !paragraph.isEmpty {
@@ -25,8 +41,9 @@ enum MarkdownParser {
             }
         }
 
-        for rawLine in text.components(separatedBy: "\n") {
-            let line = rawLine.replacingOccurrences(of: "\r", with: "")
+        while index < lines.count {
+            let line = lines[index]
+            index += 1
             let trimmed = line.trimmingCharacters(in: .whitespaces)
 
             if trimmed.hasPrefix("```") {
@@ -48,11 +65,47 @@ enum MarkdownParser {
                 flushParagraph()
                 continue
             }
+            if isRule(trimmed) {
+                flushParagraph()
+                blocks.append(.rule)
+                continue
+            }
             if let heading = headingText(trimmed) {
                 flushParagraph()
                 blocks.append(.heading(heading))
                 continue
             }
+
+            // Tabla: una fila que empieza por "|" seguida de la fila separadora |---|---|
+            if trimmed.hasPrefix("|"), index < lines.count, isSeparator(lines[index]) {
+                flushParagraph()
+                let header = cells(of: trimmed)
+                index += 1   // salta la fila separadora
+
+                var rows: [[String]] = []
+                var current = ""
+                while index < lines.count {
+                    let next = lines[index].trimmingCharacters(in: .whitespaces)
+                    if next.isEmpty { break }
+
+                    let currentComplete = current.hasSuffix("|") && cells(of: current).count >= header.count
+                    if current.isEmpty {
+                        if next.hasPrefix("|") { current = next } else { break }
+                    } else if !currentComplete {
+                        current += " " + next            // fila partida en varias líneas
+                    } else if next.hasPrefix("|") {
+                        rows.append(cells(of: current))
+                        current = next
+                    } else {
+                        break
+                    }
+                    index += 1
+                }
+                if !current.isEmpty { rows.append(cells(of: current)) }
+                blocks.append(.table(header: header, rows: rows))
+                continue
+            }
+
             if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") || trimmed.hasPrefix("• ") {
                 flushParagraph()
                 let leadingSpaces = line.prefix(while: { $0 == " " }).count
@@ -77,6 +130,25 @@ enum MarkdownParser {
         }
         flushParagraph()
         return blocks
+    }
+
+    private static func isRule(_ line: String) -> Bool {
+        guard line.count >= 3, let first = line.first, "-*_".contains(first) else { return false }
+        return line.allSatisfy { $0 == first }
+    }
+
+    private static func isSeparator(_ line: String) -> Bool {
+        let text = line.trimmingCharacters(in: .whitespaces)
+        return text.contains("-") && text.contains("|") && text.allSatisfy { "|-: ".contains($0) }
+    }
+
+    private static func cells(of row: String) -> [String] {
+        var text = row.trimmingCharacters(in: .whitespaces)
+        if text.hasPrefix("|") { text.removeFirst() }
+        if text.hasSuffix("|") { text.removeLast() }
+        return text
+            .split(separator: "|", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
     }
 
     private static func headingText(_ line: String) -> String? {
@@ -112,10 +184,11 @@ struct MarkdownView: View {
         let options = AttributedString.MarkdownParsingOptions(
             interpretedSyntax: .inlineOnlyPreservingWhitespace
         )
-        if let attributed = try? AttributedString(markdown: string, options: options) {
+        let cleaned = MarkdownParser.clean(string)
+        if let attributed = try? AttributedString(markdown: cleaned, options: options) {
             return Text(attributed)
         }
-        return Text(string)
+        return Text(cleaned)
     }
 
     @ViewBuilder
@@ -153,6 +226,50 @@ struct MarkdownView: View {
                     .padding(12)
             }
             .background(Color.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        case .table(let header, let rows):
+            tableView(header: header, rows: rows)
+        case .rule:
+            Divider()
+                .padding(.vertical, 4)
         }
+    }
+
+    // MARK: Tablas
+
+    private func tableView(header: [String], rows: [[String]]) -> some View {
+        let columns = max(header.count, 1)
+        return ScrollView(.horizontal, showsIndicators: false) {
+            Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
+                GridRow {
+                    ForEach(0..<columns, id: \.self) { column in
+                        tableCell(header.indices.contains(column) ? header[column] : "", isHeader: true)
+                    }
+                }
+                ForEach(rows.indices, id: \.self) { row in
+                    GridRow {
+                        ForEach(0..<columns, id: \.self) { column in
+                            tableCell(rows[row].indices.contains(column) ? rows[row][column] : "", isHeader: false)
+                        }
+                    }
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5)
+            }
+        }
+    }
+
+    private func tableCell(_ text: String, isHeader: Bool) -> some View {
+        inline(text)
+            .font(.footnote.weight(isHeader ? .semibold : .regular))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .frame(minWidth: 90, maxWidth: 240, alignment: .topLeading)
+            .background(isHeader ? Color.primary.opacity(0.12) : Color.primary.opacity(0.04))
+            .overlay {
+                Rectangle().strokeBorder(Color.white.opacity(0.10), lineWidth: 0.5)
+            }
     }
 }
