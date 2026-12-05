@@ -25,6 +25,19 @@ struct ContentView: View {
             LiquidBackground(calm: !chat.messages.isEmpty).ignoresSafeArea()
             messagesList
         }
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 30)
+                .onEnded { value in
+                    let dx = value.translation.width
+                    let dy = value.translation.height
+                    // Gesto claramente horizontal, de izquierda a derecha.
+                    if dx > 80, abs(dy) < dx * 0.5, !showHistory {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        inputFocused = false
+                        showHistory = true
+                    }
+                }
+        )
         .safeAreaInset(edge: .top, spacing: 0) { header }
         .safeAreaInset(edge: .bottom, spacing: 0) { inputBar }
         .task { chat.attach(modelContext) }
@@ -157,7 +170,11 @@ struct ContentView: View {
                         if message.role == .assistant && message.text.isEmpty && !message.isError {
                             ThinkingBubble()
                         } else {
-                            MessageBubble(message: message, onRetry: retryAction(for: message))
+                            MessageBubble(
+                                message: message,
+                                onRetry: retryAction(for: message),
+                                isStreaming: chat.isLoading && message.id == chat.messages.last?.id
+                            )
                             .equatable()
                         }
                     }
@@ -394,13 +411,14 @@ struct EmptyStateView: View {
 struct MessageBubble: View, Equatable {
     let message: ChatMessage
     var onRetry: (() -> Void)? = nil
+    var isStreaming = false
     @State private var copied = false
     @State private var shareFile: ShareFile?
     @State private var exportFailed = false
 
     /// Solo se vuelve a dibujar si cambia el mensaje (evita redibujar todas las burbujas en cada fragmento del streaming).
     static func == (lhs: MessageBubble, rhs: MessageBubble) -> Bool {
-        lhs.message == rhs.message && (lhs.onRetry == nil) == (rhs.onRetry == nil)
+        lhs.message == rhs.message && (lhs.onRetry == nil) == (rhs.onRetry == nil) && lhs.isStreaming == rhs.isStreaming
     }
 
     private var shape: RoundedRectangle {
@@ -441,8 +459,7 @@ struct MessageBubble: View, Equatable {
             .glass(in: shape, material: .regularMaterial, tint: .blue)
         } else {
             VStack(alignment: .leading, spacing: 8) {
-                MarkdownView(text: message.text)
-                    .textSelection(.enabled)
+                assistantBody
                 HStack(spacing: 18) {
                     copyButton
                     exportMenu
@@ -450,6 +467,27 @@ struct MessageBubble: View, Equatable {
             }
             .padding(14)
             .glass(in: shape, material: .ultraThinMaterial)
+        }
+    }
+
+    private var parsed: ParsedMessage {
+        DocumentTag.parse(message.text, isStreaming: isStreaming)
+    }
+
+    /// Texto de la respuesta; si la IA creó un documento, aparece como tarjeta de archivo.
+    @ViewBuilder
+    private var assistantBody: some View {
+        let content = parsed
+        if !content.before.isEmpty {
+            MarkdownView(text: content.before)
+                .textSelection(.enabled)
+        }
+        if let document = content.document {
+            DocumentCard(part: document)
+        }
+        if !content.after.isEmpty {
+            MarkdownView(text: content.after)
+                .textSelection(.enabled)
         }
     }
 
@@ -469,7 +507,7 @@ struct MessageBubble: View, Equatable {
 
     private var copyButton: some View {
         Button {
-            UIPasteboard.general.string = message.text
+            UIPasteboard.general.string = parsed.plainText
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             withAnimation { copied = true }
             Task {
@@ -508,7 +546,7 @@ struct MessageBubble: View, Equatable {
 
     private func export(_ kind: ExportKind) {
         do {
-            let url = try DocumentExporter.export(kind, markdown: message.text)
+            let url = try DocumentExporter.export(kind, markdown: parsed.plainText)
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             shareFile = ShareFile(url: url)
         } catch {
