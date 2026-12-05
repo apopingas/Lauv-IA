@@ -8,6 +8,7 @@ enum AIError: LocalizedError {
     case rateLimited(String?)
     case modelNotFound(String?)
     case badRequest(String)
+    case insufficientCredits(afford: Int?, detail: String?)
     case provider(String?)
     case server(Int, String?)
     case network(URLError)
@@ -27,6 +28,10 @@ enum AIError: LocalizedError {
             return "Este modelo no existe, fue retirado o no está disponible con tu clave (404). Puedes indicar otro identificador en Ajustes › Avanzado." + Self.suffix(detail)
         case .badRequest(let detail):
             return "Solicitud rechazada: \(detail)"
+        case .insufficientCredits(let afford, _):
+            var text = "Saldo insuficiente en tu cuenta. Recarga créditos o reduce la longitud de respuesta en Ajustes."
+            if let afford { text += "\nCon tu saldo actual solo puedes pedir respuestas de hasta \(afford) tokens." }
+            return text
         case .provider(let detail):
             return "El proveedor devolvió un error." + Self.suffix(detail)
         case .server(let code, let detail):
@@ -67,7 +72,6 @@ struct AIService: Sendable {
     static let shared = AIService(session: makeSession())
 
     private let session: URLSession
-    private static let anthropicMaxTokens = 4096
 
     init(session: URLSession) {
         self.session = session
@@ -94,9 +98,27 @@ struct AIService: Sendable {
                     let turns = Self.prepareTurns(history, limit: config.historyLimit)
                     guard !turns.isEmpty else { throw AIError.emptyResponse }
 
-                    let (request, format) = try Self.buildRequest(turns: turns, key: key, config: config)
-                    try await self.consume(request, format: format, config: config) { text in
-                        _ = continuation.yield(text)
+                    var maxTokens = max(256, config.maxTokens)
+                    var retried = false
+                    while true {
+                        do {
+                            let (request, format) = try Self.buildRequest(
+                                turns: turns, key: key, config: config, maxTokens: maxTokens
+                            )
+                            try await self.consume(request, format: format, config: config) { text in
+                                _ = continuation.yield(text)
+                            }
+                            break
+                        } catch let error as AIError {
+                            // Saldo justo: reintenta una vez con el máximo que el proveedor dice que puedes pagar.
+                            if case .insufficientCredits(let affordable, _) = error,
+                               !retried, let afford = affordable, afford >= 256 {
+                                retried = true
+                                maxTokens = max(256, afford - 64)
+                                continue
+                            }
+                            throw error
+                        }
                     }
                     continuation.finish()
                 } catch {
@@ -133,7 +155,7 @@ struct AIService: Sendable {
 
     // MARK: Construcción de peticiones
 
-    private static func buildRequest(turns: [ChatMessage], key: String, config: AIConfig) throws -> (URLRequest, StreamFormat) {
+    private static func buildRequest(turns: [ChatMessage], key: String, config: AIConfig, maxTokens: Int) throws -> (URLRequest, StreamFormat) {
         let system = config.systemPrompt.trimmed
 
         switch (config.mode, config.family) {
@@ -144,7 +166,7 @@ struct AIService: Sendable {
                     "Authorization": "Bearer \(key)",
                     "X-Title": "Lauv AI"
                 ],
-                body: openAIBody(turns: turns, system: system, model: config.model)
+                body: openAIBody(turns: turns, system: system, model: config.model, maxTokens: maxTokens)
             )
             return (request, .openAI)
 
@@ -152,7 +174,7 @@ struct AIService: Sendable {
             let request = try makeRequest(
                 url: "https://api.openai.com/v1/chat/completions",
                 headers: ["Authorization": "Bearer \(key)"],
-                body: openAIBody(turns: turns, system: system, model: config.model)
+                body: openAIBody(turns: turns, system: system, model: config.model, maxTokens: maxTokens)
             )
             return (request, .openAI)
 
@@ -160,7 +182,7 @@ struct AIService: Sendable {
             let request = try makeRequest(
                 url: "https://api.anthropic.com/v1/messages",
                 headers: ["x-api-key": key, "anthropic-version": "2023-06-01"],
-                body: anthropicBody(turns: turns, system: system, model: config.model)
+                body: anthropicBody(turns: turns, system: system, model: config.model, maxTokens: maxTokens)
             )
             return (request, .anthropic)
 
@@ -172,7 +194,7 @@ struct AIService: Sendable {
             let request = try makeRequest(
                 url: "https://generativelanguage.googleapis.com/v1beta/models/\(encoded):streamGenerateContent?alt=sse",
                 headers: ["x-goog-api-key": key],   // la clave va en cabecera, no en la URL
-                body: geminiBody(turns: turns, system: system)
+                body: geminiBody(turns: turns, system: system, maxTokens: maxTokens)
             )
             return (request, .gemini)
         }
@@ -189,7 +211,7 @@ struct AIService: Sendable {
         return request
     }
 
-    private static func openAIBody(turns: [ChatMessage], system: String, model: String) -> [String: Any] {
+    private static func openAIBody(turns: [ChatMessage], system: String, model: String, maxTokens: Int) -> [String: Any] {
         var messages: [[String: Any]] = []
         if !system.isEmpty { messages.append(["role": "system", "content": system]) }
 
@@ -208,10 +230,10 @@ struct AIService: Sendable {
                 messages.append(["role": turn.role.rawValue, "content": parts])
             }
         }
-        return ["model": model, "messages": messages, "stream": true]
+        return ["model": model, "messages": messages, "stream": true, "max_tokens": maxTokens]
     }
 
-    private static func anthropicBody(turns: [ChatMessage], system: String, model: String) -> [String: Any] {
+    private static func anthropicBody(turns: [ChatMessage], system: String, model: String, maxTokens: Int) -> [String: Any] {
         let messages: [[String: Any]] = turns.map { turn in
             var blocks: [[String: Any]] = []
             for image in turn.images {
@@ -225,7 +247,7 @@ struct AIService: Sendable {
         }
         var body: [String: Any] = [
             "model": model,
-            "max_tokens": anthropicMaxTokens,
+            "max_tokens": maxTokens,
             "stream": true,
             "messages": messages
         ]
@@ -233,7 +255,7 @@ struct AIService: Sendable {
         return body
     }
 
-    private static func geminiBody(turns: [ChatMessage], system: String) -> [String: Any] {
+    private static func geminiBody(turns: [ChatMessage], system: String, maxTokens: Int) -> [String: Any] {
         let contents: [[String: Any]] = turns.map { turn in
             var parts: [[String: Any]] = []
             for image in turn.images {
@@ -242,7 +264,10 @@ struct AIService: Sendable {
             if !turn.text.isEmpty { parts.append(["text": turn.text]) }
             return ["role": turn.role == .user ? "user" : "model", "parts": parts]
         }
-        var body: [String: Any] = ["contents": contents]
+        var body: [String: Any] = [
+            "contents": contents,
+            "generationConfig": ["maxOutputTokens": maxTokens]
+        ]
         if !system.isEmpty { body["systemInstruction"] = ["parts": [["text": system]]] }
         return body
     }
@@ -337,6 +362,16 @@ struct AIService: Sendable {
         return nil
     }
 
+    /// Extrae N de "...but can only afford N" en el mensaje de saldo insuficiente de OpenRouter.
+    private static func affordableTokens(in detail: String?) -> Int? {
+        guard
+            let detail,
+            let range = detail.range(of: #"afford\s+(\d+)"#, options: .regularExpression)
+        else { return nil }
+        let digits = detail[range].filter { $0.isNumber }
+        return Int(digits)
+    }
+
     private static func mapError(status: Int, data: Data, label: String) -> AIError {
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         let detail = message(from: json?["error"])
@@ -353,7 +388,7 @@ struct AIService: Sendable {
             if let detail, detail.lowercased().contains("api key") { return .invalidKey(label) }
             return .badRequest(detail ?? "petición no válida")
         case 402:
-            return .badRequest(detail ?? "saldo insuficiente")
+            return .insufficientCredits(afford: affordableTokens(in: detail), detail: detail)
         default:
             return .server(status, detail)
         }
