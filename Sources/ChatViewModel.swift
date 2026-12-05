@@ -18,6 +18,7 @@ final class ChatViewModel: ObservableObject {
     private var conversation: Conversation?
     private var task: Task<Void, Never>?
     private var runID = UUID()
+    private var deletedIDs = Set<UUID>()
 
     // MARK: Conexión con SwiftData
 
@@ -61,6 +62,7 @@ final class ChatViewModel: ObservableObject {
     }
 
     func delete(_ target: Conversation) {
+        deletedIDs.insert(target.id)
         if target.id == currentID { newConversation() }
         context?.delete(target)
         try? context?.save()
@@ -138,23 +140,23 @@ final class ChatViewModel: ObservableObject {
                     self.append(delta, to: replyID)
                 }
                 guard let self, self.runID == myRun else { return }
-                self.finish(replyID: replyID, error: nil)
+                self.finish(replyID: replyID, error: nil, config: config)
             } catch is CancellationError {
                 return
             } catch {
                 guard let self, self.runID == myRun else { return }
-                self.finish(replyID: replyID, error: error)
+                self.finish(replyID: replyID, error: error, config: config)
             }
         }
     }
 
-    private func append(_ delta: String, to id: UUID) {
+    private func append(_ text: String, to id: UUID) {
         guard let index = messages.lastIndex(where: { $0.id == id }) else { return }
-        messages[index].text += delta
+        messages[index].text += text
         scrollTick &+= 1
     }
 
-    private func finish(replyID: UUID, error: Error?) {
+    private func finish(replyID: UUID, error: Error?, config: AIConfig) {
         isLoading = false
         task = nil
 
@@ -170,12 +172,57 @@ final class ChatViewModel: ObservableObject {
             UINotificationFeedbackGenerator().notificationOccurred(.success)
         }
         save()
+        if error == nil && hasText { generateTitleIfNeeded(config: config) }
     }
 
     private func removeEmptyPlaceholder() {
         if let last = messages.last, last.role == .assistant, last.text.isEmpty, !last.isError {
             messages.removeLast()
         }
+    }
+
+    // MARK: Títulos automáticos
+
+    /// Tras el primer intercambio, pide a la IA un título corto basado en el primer mensaje.
+    private func generateTitleIfNeeded(config: AIConfig) {
+        guard let target = conversation else { return }
+        let stored = messages.filter { !$0.isError && !($0.role == .assistant && $0.text.isEmpty) }
+        guard stored.count == 2, stored[0].role == .user, stored[1].role == .assistant else { return }
+        // Solo si el título sigue siendo el provisional (no pisa uno renombrado a mano).
+        guard target.title == Self.makeTitle(from: stored) else { return }
+        requestTitle(for: target, user: stored[0], reply: stored[1], config: config)
+    }
+
+    /// Vuelve a generar el título de un chat existente (menú contextual del historial).
+    func regenerateTitle(_ target: Conversation, using settings: SettingsStore) {
+        let stored = target.messages.filter { !$0.isError }
+        guard let user = stored.first(where: { $0.role == .user }) else { return }
+        let reply = stored.first(where: { $0.role == .assistant && !$0.text.isEmpty })
+        requestTitle(for: target, user: user, reply: reply, config: settings.makeConfig())
+    }
+
+    private func requestTitle(for target: Conversation, user: ChatMessage, reply: ChatMessage?, config: AIConfig) {
+        let targetID = target.id
+        let userText = user.text
+        let hasImages = !user.images.isEmpty
+        let replyText = reply?.text ?? ""
+
+        Task { [weak self] in
+            guard let raw = try? await AIService.shared.title(
+                userText: userText,
+                hasImages: hasImages,
+                assistantText: replyText,
+                config: config
+            ) else { return }
+            self?.applyTitle(raw, to: target, id: targetID)
+        }
+    }
+
+    private func applyTitle(_ title: String, to target: Conversation, id: UUID) {
+        let clean = title.trimmed
+        guard !clean.isEmpty, !deletedIDs.contains(id) else { return }
+        target.title = clean
+        try? context?.save()
     }
 
     // MARK: Persistencia
