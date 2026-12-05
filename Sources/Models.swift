@@ -175,6 +175,10 @@ enum KeychainStore {
 
 final class SettingsStore: ObservableObject {
     static let defaultSystemPrompt =
+        "Tu nombre es Lauv AI. Eres un asistente personal útil, claro y conciso. Si te preguntan quién eres, responde que eres Lauv AI. Responde siempre en el idioma del usuario. Escribe en Markdown simple: títulos con #, listas con - y tablas con | cuando ayuden; nunca uses etiquetas HTML como <br>. Si te piden un PDF, un Word o un documento, no digas que no puedes: escribe el documento completo y bien estructurado, y avisa de que debajo de tu respuesta está el botón «Exportar» para descargarlo como PDF o Word."
+
+    /// Prompt por defecto de la versión anterior; si es el que está guardado, se actualiza al nuevo.
+    private static let previousDefaultPrompt =
         "Tu nombre es Lauv AI. Eres un asistente personal útil, claro y conciso. Si te preguntan quién eres, responde que eres Lauv AI. Responde siempre en el idioma del usuario."
 
     @Published var provider: AIProvider {
@@ -211,7 +215,8 @@ final class SettingsStore: ObservableObject {
         }
         groqModel = stored("lauv.groqModel", .groq)
         geminiModel = stored("lauv.geminiModel", .gemini)
-        systemPrompt = d.string(forKey: "lauv.systemPrompt") ?? SettingsStore.defaultSystemPrompt
+        let savedPrompt = d.string(forKey: "lauv.systemPrompt") ?? SettingsStore.defaultSystemPrompt
+        systemPrompt = savedPrompt == SettingsStore.previousDefaultPrompt ? SettingsStore.defaultSystemPrompt : savedPrompt
         historyLimit = (d.object(forKey: "lauv.historyLimit") as? Int) ?? 20
 
         // Limpieza de la versión anterior (OpenRouter / otros motores): borra claves y ajustes que ya no se usan.
