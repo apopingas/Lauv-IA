@@ -3,6 +3,9 @@ import SwiftUI
 struct SettingsView: View {
     @EnvironmentObject private var settings: SettingsStore
     @Environment(\.dismiss) private var dismiss
+    @State private var availableModels: [AIProvider: [String]] = [:]
+    @State private var modelsStatus: [AIProvider: String] = [:]
+    @State private var loadingProvider: AIProvider?
 
     var body: some View {
         NavigationStack {
@@ -10,18 +13,17 @@ struct SettingsView: View {
                 LiquidBackground(calm: true).ignoresSafeArea()
                 ScrollView {
                     VStack(spacing: 16) {
-                        engineCard
-                        connectionCard
-
-                        if settings.mode == .openRouter {
-                            openRouterCard
-                        } else {
-                            ForEach(ModelFamily.allCases) { family in
-                                directKeyCard(family)
+                        GlassCard(title: "Proveedor activo", icon: "bolt.horizontal.fill") {
+                            Picker("Proveedor", selection: $settings.provider) {
+                                ForEach(AIProvider.allCases) { provider in
+                                    Text(provider.displayName).tag(provider)
+                                }
                             }
+                            .pickerStyle(.segmented)
                         }
 
-                        advancedCard
+                        providerCard(.groq)
+                        providerCard(.gemini)
 
                         GlassCard(title: "Personalidad (System Prompt)", icon: "person.text.rectangle") {
                             TextEditor(text: $settings.systemPrompt)
@@ -32,18 +34,6 @@ struct SettingsView: View {
                                 settings.systemPrompt = SettingsStore.defaultSystemPrompt
                             }
                             .font(.footnote.weight(.semibold))
-                        }
-
-                        GlassCard(title: "Longitud de respuesta", icon: "text.alignleft") {
-                            Stepper(
-                                "Máximo: \(settings.maxTokens) tokens",
-                                value: $settings.maxTokens,
-                                in: 512...16384,
-                                step: 512
-                            )
-                            Text("Límite de cada respuesta. Si tu saldo es bajo, un valor menor evita errores de crédito; la app también lo ajusta sola cuando puede.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
                         }
 
                         GlassCard(title: "Memoria de la conversación", icon: "brain") {
@@ -58,7 +48,7 @@ struct SettingsView: View {
                                 .foregroundStyle(.secondary)
                         }
 
-                        Text("Las claves se guardan en el Llavero de tu iPhone y solo se envían al servicio que elijas.")
+                        Text("Las API Keys se guardan en el Llavero de tu iPhone y solo se envían al proveedor elegido.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
@@ -68,8 +58,9 @@ struct SettingsView: View {
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
                 }
-                .scrollDismissesKeyboard(.immediately)
-                .simultaneousGesture(TapGesture().onEnded { _ in hideKeyboard() })
+                // Cierra el teclado al arrastrar. No se usa un gesto de toque sobre todo el ScrollView:
+                // se disparaba también al tocar un campo y cerraba el teclado antes de poder pegar la clave.
+                .scrollDismissesKeyboard(.interactively)
             }
             .navigationTitle("Ajustes")
             .navigationBarTitleDisplayMode(.inline)
@@ -79,92 +70,89 @@ struct SettingsView: View {
                     Button("Listo") { dismiss() }
                         .fontWeight(.semibold)
                 }
-            }
-        }
-    }
-
-    // MARK: Tarjetas
-
-    private var engineCard: some View {
-        GlassCard(title: "Motor activo", icon: "bolt.horizontal.fill") {
-            Picker("Motor", selection: $settings.family) {
-                ForEach(ModelFamily.allCases) { family in
-                    Text(family.alias).tag(family)
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Cerrar teclado") { hideKeyboard() }
                 }
             }
-            .pickerStyle(.segmented)
         }
     }
 
-    private var connectionCard: some View {
-        GlassCard(title: "Conexión", icon: "network") {
-            Picker("Conexión", selection: $settings.mode) {
-                ForEach(ConnectionMode.allCases) { mode in
-                    Text(mode.title).tag(mode)
-                }
-            }
-            .pickerStyle(.segmented)
-
-            Text(settings.mode == .openRouter
-                 ? "Una sola clave de OpenRouter sirve para todos los motores."
-                 : "Cada motor usa su propia clave, gestionada en la consola de su fabricante.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
+    private func keyBinding(_ provider: AIProvider) -> Binding<String> {
+        provider == .groq ? $settings.groqKey : $settings.geminiKey
     }
 
-    private var openRouterCard: some View {
-        GlassCard(title: "OpenRouter", icon: "key.fill") {
-            SecureField("Clave de OpenRouter", text: $settings.openRouterKey)
+    private func modelBinding(_ provider: AIProvider) -> Binding<String> {
+        provider == .groq ? $settings.groqModel : $settings.geminiModel
+    }
+
+    private func providerCard(_ provider: AIProvider) -> some View {
+        let title = provider.displayName + (settings.provider == provider ? " · activo" : "")
+        return GlassCard(title: title, icon: "key.fill") {
+            SecureField("API Key de \(provider.displayName)", text: keyBinding(provider))
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .glassField()
-            Text("Consigue tu clave en openrouter.ai/keys")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-    }
 
-    private func directKeyCard(_ family: ModelFamily) -> some View {
-        let title = family.alias + (settings.family == family ? " · activo" : "")
-        return GlassCard(title: title, icon: "key.fill") {
-            SecureField("Clave de \(family.alias)", text: Binding(
-                get: { settings.key(for: family) },
-                set: { settings.setKey($0, for: family) }
-            ))
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            .glassField()
-            Text(family.keyHint)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    private var advancedCard: some View {
-        GlassCard(title: "Avanzado", icon: "wrench.and.screwdriver") {
-            DisclosureGroup("Identificador de modelo personalizado") {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("Déjalo vacío para usar el modelo por defecto. Solo cámbialo si ese modelo se retira o quieres probar otra versión (modo actual: \(settings.mode.title)).")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    ForEach(ModelFamily.allCases) { family in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(family.alias)
-                                .font(.caption.weight(.semibold))
-                            TextField("Por defecto", text: Binding(
-                                get: { settings.modelOverride(for: family) },
-                                set: { settings.setModelOverride($0, for: family) }
-                            ))
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .glassField()
-                        }
+            HStack(spacing: 8) {
+                TextField("Modelo", text: modelBinding(provider))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .glassField()
+                Menu {
+                    ForEach(availableModels[provider] ?? provider.suggestedModels, id: \.self) { model in
+                        Button(model) { modelBinding(provider).wrappedValue = model }
                     }
+                } label: {
+                    Image(systemName: "list.bullet")
+                        .frame(width: 40, height: 40)
+                        .glass(in: Circle())
                 }
-                .padding(.top, 8)
+                .accessibilityLabel("Modelos sugeridos")
             }
-            .font(.subheadline)
+
+            Button {
+                Task { await loadModels(provider) }
+            } label: {
+                Label(loadingProvider == provider ? "Cargando…" : "Cargar modelos disponibles",
+                      systemImage: "arrow.triangle.2.circlepath")
+                    .font(.footnote.weight(.semibold))
+            }
+            .disabled(loadingProvider != nil)
+
+            if let status = modelsStatus[provider] {
+                Text(status)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Text(provider.keyHint)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            if !provider.supportsImages {
+                Text("Este proveedor solo trabaja con texto. Para adjuntar imágenes usa \(AIProvider.gemini.displayName).")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @MainActor
+    private func loadModels(_ provider: AIProvider) async {
+        loadingProvider = provider
+        defer { loadingProvider = nil }
+        do {
+            let models = try await AIService.shared.availableModels(
+                provider: provider,
+                key: keyBinding(provider).wrappedValue
+            )
+            availableModels[provider] = models
+            modelsStatus[provider] = models.isEmpty
+                ? "No se encontraron modelos para esta clave."
+                : "\(models.count) modelos disponibles. Elígelo en el botón de lista (☰)."
+        } catch {
+            modelsStatus[provider] = error.localizedDescription
         }
     }
 }
