@@ -7,85 +7,67 @@ extension String {
     var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
 }
 
-// MARK: - Familias de modelo y alias
+// MARK: - Proveedor
 //
-// REGLA: los nombres comerciales (Gemini, ChatGPT, Claude) NUNCA se muestran en la UI.
-// Este es el ÚNICO sitio donde se define el alias visible y el identificador real de cada API.
-// Para cambiar un alias o actualizar un modelo, edita solo este enum.
+// Solo dos proveedores, cada uno con la API key que pone el usuario.
+// `displayName` es el nombre visible en la interfaz (alias). Para cambiarlo, edita solo aquí.
 
-enum ModelFamily: String, CaseIterable, Identifiable {
+enum AIProvider: String, CaseIterable, Identifiable {
+    case groq
     case gemini
-    case chatgpt
-    case claude
 
     var id: String { rawValue }
 
-    /// Alias visible en la interfaz.
-    var alias: String {
+    var displayName: String {
         switch self {
+        case .groq: return "Groq"
         case .gemini: return "Orion"
-        case .chatgpt: return "Lyra"
-        case .claude: return "Cignus"
         }
     }
 
     var symbol: String {
         switch self {
+        case .groq: return "bolt.fill"
         case .gemini: return "sparkles"
-        case .chatgpt: return "waveform.circle.fill"
-        case .claude: return "moon.stars.fill"
         }
     }
 
-    /// Identificador cuando se usa OpenRouter.
-    var openRouterModelID: String {
+    /// Solo Orion acepta imágenes; los modelos de Groq de esta lista son solo texto.
+    var supportsImages: Bool {
+        self == .gemini
+    }
+
+    var defaultModel: String {
         switch self {
-        case .gemini: return "google/gemini-3.8-flash"
-        case .chatgpt: return "openai/gpt-4o"
-        case .claude: return "anthropic/claude-sonnet-4.6"
+        case .groq: return "openai/gpt-oss-120b"
+        case .gemini: return "gemini-3.5-flash-lite"
         }
     }
 
-    /// Identificador cuando se usa la API directa del fabricante.
-    var directModelID: String {
+    var suggestedModels: [String] {
         switch self {
-        case .gemini: return "gemini-3.8-flash"
-        case .chatgpt: return "gpt-4o"
-        case .claude: return "claude-sonnet-4-6"
+        case .groq: return ["openai/gpt-oss-120b", "openai/gpt-oss-20b"]
+        case .gemini: return ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash"]
         }
     }
+
+    /// Modelos retirados o limitados por los proveedores; si hay uno guardado se sustituye por el predeterminado.
+    static let retiredModels: Set<String> = [
+        "llama-3.3-70b-versatile", "llama-3.1-8b-instant", "qwen/qwen3-32b",
+        "meta-llama/llama-4-scout-17b-16e-instruct",
+        "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro",
+        "gemini-2.0-flash", "gemini-2.0-flash-lite"
+    ]
 
     var keyHint: String {
         switch self {
+        case .groq: return "Consigue tu clave en console.groq.com/keys"
         case .gemini: return "Consigue tu clave en aistudio.google.com/apikey"
-        case .chatgpt: return "Consigue tu clave en platform.openai.com/api-keys"
-        case .claude: return "Consigue tu clave en console.anthropic.com/settings/keys"
         }
     }
 
     /// Cuenta del Llavero.
     var keyAccount: String { rawValue }
-}
-
-enum ConnectionMode: String, CaseIterable, Identifiable {
-    case openRouter
-    case direct
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .openRouter: return "OpenRouter"
-        case .direct: return "Claves directas"
-        }
-    }
-
-    var shortName: String {
-        switch self {
-        case .openRouter: return "OpenRouter"
-        case .direct: return "Directo"
-        }
-    }
 }
 
 // MARK: - Mensajes
@@ -124,18 +106,11 @@ struct ChatMessage: Identifiable, Equatable, Sendable, Codable {
 
 /// Configuración inmutable que se envía al servicio en cada petición.
 struct AIConfig: Sendable {
-    let family: ModelFamily
-    let mode: ConnectionMode
+    let provider: AIProvider
     let apiKey: String
     let model: String
     let systemPrompt: String
     let historyLimit: Int
-    let maxTokens: Int
-
-    /// Nombre que se usa en los mensajes de error (nunca el nombre comercial).
-    var keyLabel: String {
-        mode == .openRouter ? "OpenRouter" : family.alias
-    }
 }
 
 // MARK: - Keychain
@@ -202,29 +177,20 @@ final class SettingsStore: ObservableObject {
     static let defaultSystemPrompt =
         "Tu nombre es Lauv AI. Eres un asistente personal útil, claro y conciso. Si te preguntan quién eres, responde que eres Lauv AI. Responde siempre en el idioma del usuario."
 
-    private static let openRouterAccount = "openrouter"
-
-    @Published var family: ModelFamily {
-        didSet { UserDefaults.standard.set(family.rawValue, forKey: "lauv.family") }
+    @Published var provider: AIProvider {
+        didSet { UserDefaults.standard.set(provider.rawValue, forKey: "lauv.provider") }
     }
-    @Published var mode: ConnectionMode {
-        didSet { UserDefaults.standard.set(mode.rawValue, forKey: "lauv.mode") }
-    }
-    @Published var openRouterKey: String {
-        didSet { KeychainStore.set(openRouterKey, for: Self.openRouterAccount) }
+    @Published var groqKey: String {
+        didSet { KeychainStore.set(groqKey, for: AIProvider.groq.keyAccount) }
     }
     @Published var geminiKey: String {
-        didSet { KeychainStore.set(geminiKey, for: ModelFamily.gemini.keyAccount) }
+        didSet { KeychainStore.set(geminiKey, for: AIProvider.gemini.keyAccount) }
     }
-    @Published var chatgptKey: String {
-        didSet { KeychainStore.set(chatgptKey, for: ModelFamily.chatgpt.keyAccount) }
+    @Published var groqModel: String {
+        didSet { UserDefaults.standard.set(groqModel, forKey: "lauv.groqModel") }
     }
-    @Published var claudeKey: String {
-        didSet { KeychainStore.set(claudeKey, for: ModelFamily.claude.keyAccount) }
-    }
-    /// Identificador personalizado por modo+familia. Vacío = usar el predeterminado del catálogo.
-    @Published var modelOverrides: [String: String] {
-        didSet { UserDefaults.standard.set(modelOverrides, forKey: "lauv.modelOverrides") }
+    @Published var geminiModel: String {
+        didSet { UserDefaults.standard.set(geminiModel, forKey: "lauv.geminiModel") }
     }
     @Published var systemPrompt: String {
         didSet { UserDefaults.standard.set(systemPrompt, forKey: "lauv.systemPrompt") }
@@ -232,66 +198,49 @@ final class SettingsStore: ObservableObject {
     @Published var historyLimit: Int {
         didSet { UserDefaults.standard.set(historyLimit, forKey: "lauv.historyLimit") }
     }
-    /// Longitud máxima de cada respuesta. Un valor explícito evita que OpenRouter reserve
-    /// saldo para el máximo del modelo (hasta 65 536 tokens) y rechace la petición.
-    @Published var maxTokens: Int {
-        didSet { UserDefaults.standard.set(maxTokens, forKey: "lauv.maxTokens") }
-    }
 
     init() {
         let d = UserDefaults.standard
-        family = ModelFamily(rawValue: d.string(forKey: "lauv.family") ?? "") ?? .gemini
-        mode = ConnectionMode(rawValue: d.string(forKey: "lauv.mode") ?? "") ?? .openRouter
-        openRouterKey = KeychainStore.get(Self.openRouterAccount)
-        geminiKey = KeychainStore.get(ModelFamily.gemini.keyAccount)
-        chatgptKey = KeychainStore.get(ModelFamily.chatgpt.keyAccount)
-        claudeKey = KeychainStore.get(ModelFamily.claude.keyAccount)
-        modelOverrides = (d.dictionary(forKey: "lauv.modelOverrides") as? [String: String]) ?? [:]
+        provider = AIProvider(rawValue: d.string(forKey: "lauv.provider") ?? "") ?? .groq
+        groqKey = KeychainStore.get(AIProvider.groq.keyAccount)
+        geminiKey = KeychainStore.get(AIProvider.gemini.keyAccount)
+
+        func stored(_ key: String, _ provider: AIProvider) -> String {
+            guard let value = d.string(forKey: key) else { return provider.defaultModel }
+            return AIProvider.retiredModels.contains(value) ? provider.defaultModel : value
+        }
+        groqModel = stored("lauv.groqModel", .groq)
+        geminiModel = stored("lauv.geminiModel", .gemini)
         systemPrompt = d.string(forKey: "lauv.systemPrompt") ?? SettingsStore.defaultSystemPrompt
         historyLimit = (d.object(forKey: "lauv.historyLimit") as? Int) ?? 20
-        maxTokens = (d.object(forKey: "lauv.maxTokens") as? Int) ?? 4096
-    }
 
-    func key(for family: ModelFamily) -> String {
-        switch family {
-        case .gemini: return geminiKey
-        case .chatgpt: return chatgptKey
-        case .claude: return claudeKey
+        // Limpieza de la versión anterior (OpenRouter / otros motores): borra claves y ajustes que ya no se usan.
+        for account in ["openrouter", "chatgpt", "claude"] {
+            KeychainStore.set("", for: account)
         }
-    }
-
-    func setKey(_ value: String, for family: ModelFamily) {
-        switch family {
-        case .gemini: geminiKey = value
-        case .chatgpt: chatgptKey = value
-        case .claude: claudeKey = value
+        for key in ["lauv.family", "lauv.mode", "lauv.modelOverrides", "lauv.maxTokens"] {
+            d.removeObject(forKey: key)
         }
-    }
-
-    func overrideKey(for family: ModelFamily) -> String {
-        "\(mode.rawValue).\(family.rawValue)"
-    }
-
-    func modelOverride(for family: ModelFamily) -> String {
-        modelOverrides[overrideKey(for: family)] ?? ""
-    }
-
-    func setModelOverride(_ value: String, for family: ModelFamily) {
-        modelOverrides[overrideKey(for: family)] = value
     }
 
     func makeConfig() -> AIConfig {
-        let key = mode == .openRouter ? openRouterKey : key(for: family)
-        let custom = modelOverride(for: family).trimmed
-        let fallback = mode == .openRouter ? family.openRouterModelID : family.directModelID
+        let key: String
+        let model: String
+        switch provider {
+        case .groq:
+            key = groqKey
+            model = groqModel
+        case .gemini:
+            key = geminiKey
+            model = geminiModel
+        }
+        let cleanModel = model.trimmed
         return AIConfig(
-            family: family,
-            mode: mode,
+            provider: provider,
             apiKey: key,
-            model: custom.isEmpty ? fallback : custom,
+            model: cleanModel.isEmpty ? provider.defaultModel : cleanModel,
             systemPrompt: systemPrompt,
-            historyLimit: historyLimit,
-            maxTokens: maxTokens
+            historyLimit: historyLimit
         )
     }
 }
