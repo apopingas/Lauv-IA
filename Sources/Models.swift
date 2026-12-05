@@ -175,11 +175,13 @@ enum KeychainStore {
 
 final class SettingsStore: ObservableObject {
     static let defaultSystemPrompt =
-        "Tu nombre es Lauv AI. Eres un asistente personal útil, claro y conciso. Si te preguntan quién eres, responde que eres Lauv AI. Responde siempre en el idioma del usuario. Escribe en Markdown simple: títulos con #, listas con - y tablas con | cuando ayuden; nunca uses etiquetas HTML como <br>. Si te piden un PDF, un Word o un documento, no digas que no puedes: escribe el documento completo y bien estructurado, y avisa de que debajo de tu respuesta está el botón «Exportar» para descargarlo como PDF o Word."
+        "Tu nombre es Lauv AI. Eres un asistente personal útil, claro y conciso. Si te preguntan quién eres, responde que eres Lauv AI. Responde siempre en el idioma del usuario. Escribe en Markdown simple: títulos con #, listas con - y tablas con | cuando ayuden; nunca uses etiquetas HTML como <br>. Si te piden un archivo PDF o Word, créalo de verdad: escribe una frase corta, luego una línea con [[PDF: nombre del archivo]] (o [[WORD: nombre del archivo]]), después el documento completo en Markdown y al final una línea con [[FIN]]. La app convierte ese contenido en el archivo real y se lo muestra al usuario; nunca digas que no puedes crear archivos. No uses [[ ]] para nada más."
 
     /// Prompt por defecto de la versión anterior; si es el que está guardado, se actualiza al nuevo.
-    private static let previousDefaultPrompt =
-        "Tu nombre es Lauv AI. Eres un asistente personal útil, claro y conciso. Si te preguntan quién eres, responde que eres Lauv AI. Responde siempre en el idioma del usuario."
+    private static let previousDefaultPrompts = [
+        "Tu nombre es Lauv AI. Eres un asistente personal útil, claro y conciso. Si te preguntan quién eres, responde que eres Lauv AI. Responde siempre en el idioma del usuario.",
+        "Tu nombre es Lauv AI. Eres un asistente personal útil, claro y conciso. Si te preguntan quién eres, responde que eres Lauv AI. Responde siempre en el idioma del usuario. Escribe en Markdown simple: títulos con #, listas con - y tablas con | cuando ayuden; nunca uses etiquetas HTML como <br>. Si te piden un PDF, un Word o un documento, no digas que no puedes: escribe el documento completo y bien estructurado, y avisa de que debajo de tu respuesta está el botón «Exportar» para descargarlo como PDF o Word."
+    ]
 
     @Published var provider: AIProvider {
         didSet { UserDefaults.standard.set(provider.rawValue, forKey: "lauv.provider") }
@@ -216,7 +218,7 @@ final class SettingsStore: ObservableObject {
         groqModel = stored("lauv.groqModel", .groq)
         geminiModel = stored("lauv.geminiModel", .gemini)
         let savedPrompt = d.string(forKey: "lauv.systemPrompt") ?? SettingsStore.defaultSystemPrompt
-        systemPrompt = savedPrompt == SettingsStore.previousDefaultPrompt ? SettingsStore.defaultSystemPrompt : savedPrompt
+        systemPrompt = SettingsStore.previousDefaultPrompts.contains(savedPrompt) ? SettingsStore.defaultSystemPrompt : savedPrompt
         historyLimit = (d.object(forKey: "lauv.historyLimit") as? Int) ?? 20
 
         // Limpieza de la versión anterior (OpenRouter / otros motores): borra claves y ajustes que ya no se usan.
