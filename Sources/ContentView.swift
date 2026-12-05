@@ -28,6 +28,9 @@ struct ContentView: View {
         .safeAreaInset(edge: .top, spacing: 0) { header }
         .safeAreaInset(edge: .bottom, spacing: 0) { inputBar }
         .task { chat.attach(modelContext) }
+        .onChange(of: settings.provider) { _, provider in
+            if !provider.supportsImages { chat.pendingImages = [] }
+        }
         .sheet(isPresented: $showSettings) {
             SettingsView()
                 .environmentObject(settings)
@@ -108,32 +111,31 @@ struct ContentView: View {
         .padding(.bottom, 6)
     }
 
-    /// Selector de motor: muestra solo los alias, nunca los nombres comerciales.
+    /// Selector de proveedor: muestra solo el alias, nunca el nombre comercial.
     private var modelMenu: some View {
         Menu {
-            ForEach(ModelFamily.allCases) { family in
+            ForEach(AIProvider.allCases) { provider in
                 Button {
-                    settings.family = family
+                    settings.provider = provider
                 } label: {
-                    if settings.family == family {
-                        Label(family.alias, systemImage: "checkmark")
+                    if settings.provider == provider {
+                        Label(provider.displayName, systemImage: "checkmark")
                     } else {
-                        Label(family.alias, systemImage: family.symbol)
+                        Label(provider.displayName, systemImage: provider.symbol)
                     }
                 }
             }
         } label: {
             HStack(spacing: 4) {
-                Image(systemName: settings.family.symbol)
-                Text(settings.family.alias)
-                Text("· \(settings.mode.shortName)")
+                Image(systemName: settings.provider.symbol)
+                Text(settings.provider.displayName)
                 Image(systemName: "chevron.down")
                     .font(.system(size: 9, weight: .bold))
             }
             .font(.caption)
             .foregroundStyle(.secondary)
         }
-        .accessibilityLabel("Elegir motor")
+        .accessibilityLabel("Elegir proveedor")
     }
 
     // MARK: Mensajes
@@ -144,8 +146,7 @@ struct ContentView: View {
                 LazyVStack(spacing: 12) {
                     if chat.messages.isEmpty {
                         EmptyStateView(
-                            aliasName: settings.family.alias,
-                            keyLabel: settings.makeConfig().keyLabel,
+                            providerName: settings.provider.displayName,
                             needsKey: settings.makeConfig().apiKey.trimmed.isEmpty,
                             openSettings: { showSettings = true }
                         )
@@ -164,8 +165,7 @@ struct ContentView: View {
                 .padding(.vertical, 12)
                 .animation(.spring(response: 0.4, dampingFraction: 0.85), value: chat.messages.count)
             }
-            .scrollDismissesKeyboard(.immediately)
-            .simultaneousGesture(TapGesture().onEnded { _ in hideKeyboard() })
+            .scrollDismissesKeyboard(.interactively)
             .onChange(of: chat.messages.count) { _, _ in scrollToBottom(proxy, animated: true) }
             .onChange(of: chat.scrollTick) { _, _ in scrollToBottom(proxy, animated: false) }
             .onChange(of: chat.currentID) { _, _ in scrollToBottom(proxy, animated: false) }
@@ -223,16 +223,24 @@ struct ContentView: View {
 
     private var attachMenu: some View {
         Menu {
-            Button {
-                showPhotoPicker = true
-            } label: {
-                Label("Galería", systemImage: "photo.on.rectangle")
-            }
-            if UIImagePickerController.isSourceTypeAvailable(.camera) {
+            if settings.provider.supportsImages {
                 Button {
-                    showCamera = true
+                    showPhotoPicker = true
                 } label: {
-                    Label("Cámara", systemImage: "camera")
+                    Label("Galería", systemImage: "photo.on.rectangle")
+                }
+                if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                    Button {
+                        showCamera = true
+                    } label: {
+                        Label("Cámara", systemImage: "camera")
+                    }
+                }
+            } else {
+                Button {
+                    settings.provider = .gemini
+                } label: {
+                    Label("Imágenes solo con \(AIProvider.gemini.displayName): cambiar", systemImage: "arrow.left.arrow.right")
                 }
             }
         } label: {
@@ -241,7 +249,7 @@ struct ContentView: View {
                 .frame(width: 38, height: 38)
                 .background(Color.primary.opacity(0.08), in: Circle())
         }
-        .disabled(chat.pendingImages.count >= ChatViewModel.maxAttachments)
+        .disabled(settings.provider.supportsImages && chat.pendingImages.count >= ChatViewModel.maxAttachments)
         .accessibilityLabel("Adjuntar imagen")
     }
 
@@ -340,8 +348,7 @@ struct ContentView: View {
 // MARK: - Estado vacío
 
 struct EmptyStateView: View {
-    let aliasName: String
-    let keyLabel: String
+    let providerName: String
     let needsKey: Bool
     let openSettings: () -> Void
 
@@ -357,8 +364,8 @@ struct EmptyStateView: View {
                 .font(.title2.weight(.bold))
 
             Text(needsKey
-                 ? "Añade tu clave de \(keyLabel) en Ajustes para empezar."
-                 : "Motor activo: \(aliasName). Escribe tu primer mensaje.")
+                 ? "Añade tu API Key de \(providerName) en Ajustes para empezar."
+                 : "Conectado a \(providerName). Escribe tu primer mensaje.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
