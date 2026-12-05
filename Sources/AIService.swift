@@ -3,12 +3,11 @@ import Foundation
 // MARK: - Errores
 
 enum AIError: LocalizedError {
-    case missingKey(String)
-    case invalidKey(String)
+    case missingKey(AIProvider)
+    case invalidKey(AIProvider)
     case rateLimited(String?)
-    case modelNotFound(String?)
+    case modelNotFound(String, String?)
     case badRequest(String)
-    case insufficientCredits(afford: Int?, detail: String?)
     case provider(String?)
     case server(Int, String?)
     case network(URLError)
@@ -18,20 +17,16 @@ enum AIError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .missingKey(let label):
-            return "Falta la clave de \(label). Añádela en Ajustes."
-        case .invalidKey(let label):
-            return "La clave de \(label) no es válida o no tiene permisos (401/403). Revísala en Ajustes."
+        case .missingKey(let p):
+            return "Falta la API Key de \(p.displayName). Añádela en Ajustes."
+        case .invalidKey(let p):
+            return "La API Key de \(p.displayName) no es válida o no tiene permisos (401/403). Revísala en Ajustes."
         case .rateLimited(let detail):
             return "Cuota o límite de peticiones excedido (429). Espera un momento e inténtalo de nuevo." + Self.suffix(detail)
-        case .modelNotFound(let detail):
-            return "Este modelo no existe, fue retirado o no está disponible con tu clave (404). Puedes indicar otro identificador en Ajustes › Avanzado." + Self.suffix(detail)
+        case .modelNotFound(let model, let detail):
+            return "El modelo «\(model)» no existe, fue retirado o no está disponible con tu clave (404). Pulsa «Cargar modelos disponibles» en Ajustes y elige otro." + Self.suffix(detail)
         case .badRequest(let detail):
-            return "Solicitud rechazada: \(detail)"
-        case .insufficientCredits(let afford, _):
-            var text = "Saldo insuficiente en tu cuenta. Recarga créditos o reduce la longitud de respuesta en Ajustes."
-            if let afford { text += "\nCon tu saldo actual solo puedes pedir respuestas de hasta \(afford) tokens." }
-            return text
+            return "Solicitud rechazada por el proveedor: \(detail)"
         case .provider(let detail):
             return "El proveedor devolvió un error." + Self.suffix(detail)
         case .server(let code, let detail):
@@ -46,11 +41,11 @@ enum AIError: LocalizedError {
                 return "Error de red: \(error.localizedDescription)"
             }
         case .blocked(let reason):
-            return "La respuesta fue bloqueada (\(reason))."
+            return "El proveedor bloqueó la respuesta (\(reason))."
         case .emptyResponse:
-            return "Se recibió una respuesta vacía."
+            return "El proveedor devolvió una respuesta vacía."
         case .invalidURL:
-            return "El identificador del modelo no es válido."
+            return "El nombre del modelo no es válido."
         }
     }
 
@@ -63,15 +58,15 @@ enum AIError: LocalizedError {
 // MARK: - Servicio
 
 private enum StreamFormat {
-    case openAI      // OpenRouter y API directa de Lyra: SSE compatible con OpenAI
-    case anthropic   // API directa de Cignus
-    case gemini      // API directa de Orion (streamGenerateContent?alt=sse)
+    case openAI   // Groq: SSE compatible con OpenAI
+    case gemini   // streamGenerateContent?alt=sse
 }
 
 struct AIService: Sendable {
     static let shared = AIService(session: makeSession())
 
     private let session: URLSession
+    private static let temperature = 0.7
 
     init(session: URLSession) {
         self.session = session
@@ -85,40 +80,26 @@ struct AIService: Sendable {
         return URLSession(configuration: configuration)
     }
 
-    // MARK: API pública
+    // MARK: Respuesta en streaming
 
-    /// Devuelve los fragmentos de texto según llegan (streaming token a token).
+    /// Devuelve los fragmentos de texto según llegan (token a token).
     func stream(history: [ChatMessage], config: AIConfig) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
                     let key = config.apiKey.trimmed
-                    guard !key.isEmpty else { throw AIError.missingKey(config.keyLabel) }
+                    guard !key.isEmpty else { throw AIError.missingKey(config.provider) }
 
-                    let turns = Self.prepareTurns(history, limit: config.historyLimit)
+                    let turns = Self.prepareTurns(
+                        history,
+                        limit: config.historyLimit,
+                        allowImages: config.provider.supportsImages
+                    )
                     guard !turns.isEmpty else { throw AIError.emptyResponse }
 
-                    var maxTokens = max(256, config.maxTokens)
-                    var retried = false
-                    while true {
-                        do {
-                            let (request, format) = try Self.buildRequest(
-                                turns: turns, key: key, config: config, maxTokens: maxTokens
-                            )
-                            try await self.consume(request, format: format, config: config) { text in
-                                _ = continuation.yield(text)
-                            }
-                            break
-                        } catch let error as AIError {
-                            // Saldo justo: reintenta una vez con el máximo que el proveedor dice que puedes pagar.
-                            if case .insufficientCredits(let affordable, _) = error,
-                               !retried, let afford = affordable, afford >= 256 {
-                                retried = true
-                                maxTokens = max(256, afford - 64)
-                                continue
-                            }
-                            throw error
-                        }
+                    let (request, format) = try Self.buildRequest(turns: turns, key: key, config: config)
+                    try await self.consume(request, format: format, config: config) { text in
+                        _ = continuation.yield(text)
                     }
                     continuation.finish()
                 } catch {
@@ -132,12 +113,17 @@ struct AIService: Sendable {
     // MARK: Preparación del historial
 
     /// Quita errores y mensajes vacíos, recorta al límite, exige empezar por "user"
-    /// y fusiona turnos consecutivos del mismo rol (Cignus y Orion lo requieren).
-    private static func prepareTurns(_ history: [ChatMessage], limit: Int) -> [ChatMessage] {
-        let usable = history.filter { message in
-            !message.isError && !(message.text.trimmed.isEmpty && message.images.isEmpty)
+    /// y fusiona turnos consecutivos del mismo rol (Gemini lo requiere).
+    private static func prepareTurns(_ history: [ChatMessage], limit: Int, allowImages: Bool) -> [ChatMessage] {
+        let cleaned: [ChatMessage] = history.compactMap { message in
+            if message.isError { return nil }
+            var copy = message
+            if !allowImages { copy.images = [] }
+            if copy.text.trimmed.isEmpty && copy.images.isEmpty { return nil }
+            return copy
         }
-        var turns = Array(usable.suffix(max(1, limit)))
+
+        var turns = Array(cleaned.suffix(max(1, limit)))
         while turns.first?.role == .assistant { turns.removeFirst() }
 
         var merged: [ChatMessage] = []
@@ -155,49 +141,60 @@ struct AIService: Sendable {
 
     // MARK: Construcción de peticiones
 
-    private static func buildRequest(turns: [ChatMessage], key: String, config: AIConfig, maxTokens: Int) throws -> (URLRequest, StreamFormat) {
+    private static func buildRequest(turns: [ChatMessage], key: String, config: AIConfig) throws -> (URLRequest, StreamFormat) {
         let system = config.systemPrompt.trimmed
 
-        switch (config.mode, config.family) {
-        case (.openRouter, _):
+        switch config.provider {
+        case .groq:
+            var messages: [[String: Any]] = []
+            if !system.isEmpty { messages.append(["role": "system", "content": system]) }
+            for turn in turns {
+                messages.append(["role": turn.role.rawValue, "content": turn.text])
+            }
+            let body: [String: Any] = [
+                "model": config.model,
+                "messages": messages,
+                "temperature": temperature,
+                "stream": true
+            ]
             let request = try makeRequest(
-                url: "https://openrouter.ai/api/v1/chat/completions",
-                headers: [
-                    "Authorization": "Bearer \(key)",
-                    "X-Title": "Lauv AI"
-                ],
-                body: openAIBody(turns: turns, system: system, model: config.model, maxTokens: maxTokens)
-            )
-            return (request, .openAI)
-
-        case (.direct, .chatgpt):
-            let request = try makeRequest(
-                url: "https://api.openai.com/v1/chat/completions",
+                url: "https://api.groq.com/openai/v1/chat/completions",
                 headers: ["Authorization": "Bearer \(key)"],
-                body: openAIBody(turns: turns, system: system, model: config.model, maxTokens: maxTokens)
+                body: body
             )
             return (request, .openAI)
 
-        case (.direct, .claude):
-            let request = try makeRequest(
-                url: "https://api.anthropic.com/v1/messages",
-                headers: ["x-api-key": key, "anthropic-version": "2023-06-01"],
-                body: anthropicBody(turns: turns, system: system, model: config.model, maxTokens: maxTokens)
-            )
-            return (request, .anthropic)
-
-        case (.direct, .gemini):
-            let name = config.model.hasPrefix("models/") ? String(config.model.dropFirst("models/".count)) : config.model
+        case .gemini:
+            let name = geminiModelName(config.model)
             guard let encoded = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else {
                 throw AIError.invalidURL
             }
+
+            let contents: [[String: Any]] = turns.map { turn in
+                var parts: [[String: Any]] = []
+                for image in turn.images {
+                    parts.append(["inlineData": ["mimeType": "image/jpeg", "data": image.base64EncodedString()]])
+                }
+                if !turn.text.isEmpty { parts.append(["text": turn.text]) }
+                return ["role": turn.role == .user ? "user" : "model", "parts": parts]
+            }
+            var body: [String: Any] = [
+                "contents": contents,
+                "generationConfig": ["temperature": temperature]
+            ]
+            if !system.isEmpty { body["systemInstruction"] = ["parts": [["text": system]]] }
+
             let request = try makeRequest(
                 url: "https://generativelanguage.googleapis.com/v1beta/models/\(encoded):streamGenerateContent?alt=sse",
                 headers: ["x-goog-api-key": key],   // la clave va en cabecera, no en la URL
-                body: geminiBody(turns: turns, system: system, maxTokens: maxTokens)
+                body: body
             )
             return (request, .gemini)
         }
+    }
+
+    private static func geminiModelName(_ model: String) -> String {
+        model.hasPrefix("models/") ? String(model.dropFirst("models/".count)) : model
     }
 
     private static func makeRequest(url: String, headers: [String: String], body: [String: Any]) throws -> URLRequest {
@@ -209,67 +206,6 @@ struct AIService: Sendable {
         for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         return request
-    }
-
-    private static func openAIBody(turns: [ChatMessage], system: String, model: String, maxTokens: Int) -> [String: Any] {
-        var messages: [[String: Any]] = []
-        if !system.isEmpty { messages.append(["role": "system", "content": system]) }
-
-        for turn in turns {
-            if turn.images.isEmpty {
-                messages.append(["role": turn.role.rawValue, "content": turn.text])
-            } else {
-                var parts: [[String: Any]] = []
-                if !turn.text.isEmpty { parts.append(["type": "text", "text": turn.text]) }
-                for image in turn.images {
-                    parts.append([
-                        "type": "image_url",
-                        "image_url": ["url": "data:image/jpeg;base64,\(image.base64EncodedString())"]
-                    ])
-                }
-                messages.append(["role": turn.role.rawValue, "content": parts])
-            }
-        }
-        return ["model": model, "messages": messages, "stream": true, "max_tokens": maxTokens]
-    }
-
-    private static func anthropicBody(turns: [ChatMessage], system: String, model: String, maxTokens: Int) -> [String: Any] {
-        let messages: [[String: Any]] = turns.map { turn in
-            var blocks: [[String: Any]] = []
-            for image in turn.images {
-                blocks.append([
-                    "type": "image",
-                    "source": ["type": "base64", "media_type": "image/jpeg", "data": image.base64EncodedString()]
-                ])
-            }
-            if !turn.text.isEmpty { blocks.append(["type": "text", "text": turn.text]) }
-            return ["role": turn.role.rawValue, "content": blocks]
-        }
-        var body: [String: Any] = [
-            "model": model,
-            "max_tokens": maxTokens,
-            "stream": true,
-            "messages": messages
-        ]
-        if !system.isEmpty { body["system"] = system }
-        return body
-    }
-
-    private static func geminiBody(turns: [ChatMessage], system: String, maxTokens: Int) -> [String: Any] {
-        let contents: [[String: Any]] = turns.map { turn in
-            var parts: [[String: Any]] = []
-            for image in turn.images {
-                parts.append(["inlineData": ["mimeType": "image/jpeg", "data": image.base64EncodedString()]])
-            }
-            if !turn.text.isEmpty { parts.append(["text": turn.text]) }
-            return ["role": turn.role == .user ? "user" : "model", "parts": parts]
-        }
-        var body: [String: Any] = [
-            "contents": contents,
-            "generationConfig": ["maxOutputTokens": maxTokens]
-        ]
-        if !system.isEmpty { body["systemInstruction"] = ["parts": [["text": system]]] }
-        return body
     }
 
     // MARK: Lectura del stream (SSE)
@@ -290,7 +226,12 @@ struct AIService: Sendable {
                     data.append(byte)
                     if data.count > 8_000 { break }
                 }
-                throw Self.mapError(status: http.statusCode, data: data, label: config.keyLabel)
+                throw Self.mapError(
+                    status: http.statusCode,
+                    data: data,
+                    provider: config.provider,
+                    model: Self.geminiModelName(config.model)
+                )
             }
 
             var receivedText = false
@@ -326,16 +267,6 @@ struct AIService: Sendable {
             else { return nil }
             return delta["content"] as? String
 
-        case .anthropic:
-            let type = json["type"] as? String
-            if type == "error" { throw AIError.provider(message(from: json["error"])) }
-            guard
-                type == "content_block_delta",
-                let delta = json["delta"] as? [String: Any],
-                delta["type"] as? String == "text_delta"
-            else { return nil }
-            return delta["text"] as? String
-
         case .gemini:
             if let error = json["error"] { throw AIError.provider(message(from: error)) }
             if let feedback = json["promptFeedback"] as? [String: Any],
@@ -354,6 +285,60 @@ struct AIService: Sendable {
         }
     }
 
+    // MARK: Modelos disponibles
+
+    /// Pide al proveedor la lista de modelos de chat disponibles para esta clave.
+    func availableModels(provider: AIProvider, key: String) async throws -> [String] {
+        let key = key.trimmed
+        guard !key.isEmpty else { throw AIError.missingKey(provider) }
+
+        switch provider {
+        case .groq:
+            guard let url = URL(string: "https://api.groq.com/openai/v1/models") else { throw AIError.invalidURL }
+            var request = URLRequest(url: url)
+            request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+            let data = try await perform(request, provider: .groq, model: "")
+            let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            let items = (json?["data"] as? [[String: Any]]) ?? []
+            let excluded = ["whisper", "tts", "orpheus", "guard", "embed", "compound"]
+            return items
+                .compactMap { $0["id"] as? String }
+                .filter { id in !excluded.contains { id.lowercased().contains($0) } }
+                .sorted()
+
+        case .gemini:
+            guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200") else {
+                throw AIError.invalidURL
+            }
+            var request = URLRequest(url: url)
+            request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
+            let data = try await perform(request, provider: .gemini, model: "")
+            let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            let items = (json?["models"] as? [[String: Any]]) ?? []
+            let excluded = ["image", "tts", "live", "embedding", "robotics", "computer-use", "transcribe", "omni", "veo", "imagen"]
+            return items
+                .filter { ($0["supportedGenerationMethods"] as? [String])?.contains("generateContent") == true }
+                .compactMap { $0["name"] as? String }
+                .map { Self.geminiModelName($0) }
+                .filter { name in name.hasPrefix("gemini") && !excluded.contains { name.contains($0) } }
+                .sorted()
+        }
+    }
+
+    private func perform(_ request: URLRequest, provider: AIProvider, model: String) async throws -> Data {
+        do {
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse else { throw AIError.emptyResponse }
+            guard (200..<300).contains(http.statusCode) else {
+                throw Self.mapError(status: http.statusCode, data: data, provider: provider, model: model)
+            }
+            return data
+        } catch let error as URLError {
+            if error.code == .cancelled { throw CancellationError() }
+            throw AIError.network(error)
+        }
+    }
+
     // MARK: Errores HTTP
 
     private static func message(from value: Any?) -> String? {
@@ -362,33 +347,23 @@ struct AIService: Sendable {
         return nil
     }
 
-    /// Extrae N de "...but can only afford N" en el mensaje de saldo insuficiente de OpenRouter.
-    private static func affordableTokens(in detail: String?) -> Int? {
-        guard
-            let detail,
-            let range = detail.range(of: #"afford\s+(\d+)"#, options: .regularExpression)
-        else { return nil }
-        let digits = detail[range].filter { $0.isNumber }
-        return Int(digits)
-    }
-
-    private static func mapError(status: Int, data: Data, label: String) -> AIError {
+    private static func mapError(status: Int, data: Data, provider: AIProvider, model: String) -> AIError {
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         let detail = message(from: json?["error"])
 
         switch status {
         case 401, 403:
-            return .invalidKey(label)
+            return .invalidKey(provider)
         case 429:
             return .rateLimited(detail)
         case 404:
-            return .modelNotFound(detail)
+            return .modelNotFound(model, detail)
         case 400:
-            // Orion responde 400 (no 401) cuando la clave es inválida.
-            if let detail, detail.lowercased().contains("api key") { return .invalidKey(label) }
+            // Gemini responde 400 (no 401) cuando la clave es inválida.
+            if provider == .gemini, let detail, detail.lowercased().contains("api key") {
+                return .invalidKey(provider)
+            }
             return .badRequest(detail ?? "petición no válida")
-        case 402:
-            return .insufficientCredits(afford: affordableTokens(in: detail), detail: detail)
         default:
             return .server(status, detail)
         }
