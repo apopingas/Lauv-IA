@@ -38,6 +38,7 @@ struct ContentView: View {
         .sheet(isPresented: $showHistory) {
             HistoryView()
                 .environmentObject(chat)
+                .environmentObject(settings)
         }
         .photosPicker(
             isPresented: $showPhotoPicker,
@@ -166,6 +167,7 @@ struct ContentView: View {
                 .animation(.spring(response: 0.4, dampingFraction: 0.85), value: chat.messages.count)
             }
             .scrollDismissesKeyboard(.interactively)
+            .simultaneousGesture(TapGesture().onEnded { _ in inputFocused = false })
             .onChange(of: chat.messages.count) { _, _ in scrollToBottom(proxy, animated: true) }
             .onChange(of: chat.scrollTick) { _, _ in scrollToBottom(proxy, animated: false) }
             .onChange(of: chat.currentID) { _, _ in scrollToBottom(proxy, animated: false) }
@@ -392,6 +394,8 @@ struct MessageBubble: View {
     let message: ChatMessage
     var onRetry: (() -> Void)? = nil
     @State private var copied = false
+    @State private var shareFile: ShareFile?
+    @State private var exportFailed = false
 
     private var shape: RoundedRectangle {
         RoundedRectangle(cornerRadius: 22, style: .continuous)
@@ -405,6 +409,13 @@ struct MessageBubble: View {
         }
         .frame(maxWidth: .infinity)
         .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity), removal: .opacity))
+        .sheet(item: $shareFile) { file in
+            ShareSheet(url: file.url)
+                .presentationDetents([.medium, .large])
+        }
+        .alert("No se pudo crear el archivo", isPresented: $exportFailed) {
+            Button("OK", role: .cancel) {}
+        }
     }
 
     @ViewBuilder
@@ -426,7 +437,10 @@ struct MessageBubble: View {
             VStack(alignment: .leading, spacing: 8) {
                 MarkdownView(text: message.text)
                     .textSelection(.enabled)
-                copyButton
+                HStack(spacing: 18) {
+                    copyButton
+                    exportMenu
+                }
             }
             .padding(14)
             .glass(in: shape, material: .ultraThinMaterial)
@@ -464,6 +478,36 @@ struct MessageBubble: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Copiar respuesta")
+    }
+
+    private var exportMenu: some View {
+        Menu {
+            Button {
+                export(.pdf)
+            } label: {
+                Label("PDF", systemImage: "doc.richtext")
+            }
+            Button {
+                export(.word)
+            } label: {
+                Label("Word (.docx)", systemImage: "doc.text")
+            }
+        } label: {
+            Label("Exportar", systemImage: "square.and.arrow.up")
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.secondary)
+        }
+        .accessibilityLabel("Exportar respuesta como documento")
+    }
+
+    private func export(_ kind: ExportKind) {
+        do {
+            let url = try DocumentExporter.export(kind, markdown: message.text)
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            shareFile = ShareFile(url: url)
+        } catch {
+            exportFailed = true
+        }
     }
 
     private var errorBubble: some View {
