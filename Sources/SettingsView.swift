@@ -34,6 +34,18 @@ struct SettingsView: View {
                             .font(.footnote.weight(.semibold))
                         }
 
+                        GlassCard(title: "Longitud de respuesta", icon: "text.alignleft") {
+                            Stepper(
+                                "Máximo: \(settings.maxTokens) tokens",
+                                value: $settings.maxTokens,
+                                in: 512...16384,
+                                step: 512
+                            )
+                            Text("Límite de cada respuesta. Si tu saldo es bajo, un valor menor evita errores de crédito; la app también lo ajusta sola cuando puede.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+
                         GlassCard(title: "Memoria de la conversación", icon: "brain") {
                             Stepper(
                                 "Mensajes de contexto: \(settings.historyLimit)",
