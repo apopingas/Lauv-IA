@@ -74,7 +74,7 @@ struct ContentView: View {
             Button {
                 showHistory = true
             } label: {
-                Image(systemName: "clock.arrow.circlepath")
+                Image(systemName: "line.3.horizontal")
             }
             .buttonStyle(GlassIconButtonStyle())
             .accessibilityLabel("Historial de chats")
@@ -158,6 +158,7 @@ struct ContentView: View {
                             ThinkingBubble()
                         } else {
                             MessageBubble(message: message, onRetry: retryAction(for: message))
+                            .equatable()
                         }
                     }
                     Color.clear.frame(height: 1).id("bottom")
@@ -390,12 +391,17 @@ struct EmptyStateView: View {
 
 // MARK: - Burbujas
 
-struct MessageBubble: View {
+struct MessageBubble: View, Equatable {
     let message: ChatMessage
     var onRetry: (() -> Void)? = nil
     @State private var copied = false
     @State private var shareFile: ShareFile?
     @State private var exportFailed = false
+
+    /// Solo se vuelve a dibujar si cambia el mensaje (evita redibujar todas las burbujas en cada fragmento del streaming).
+    static func == (lhs: MessageBubble, rhs: MessageBubble) -> Bool {
+        lhs.message == rhs.message && (lhs.onRetry == nil) == (rhs.onRetry == nil)
+    }
 
     private var shape: RoundedRectangle {
         RoundedRectangle(cornerRadius: 22, style: .continuous)
