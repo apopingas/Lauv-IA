@@ -6,6 +6,7 @@ struct SettingsView: View {
     @State private var availableModels: [AIProvider: [String]] = [:]
     @State private var modelsStatus: [AIProvider: String] = [:]
     @State private var loadingProvider: AIProvider?
+    @State private var showWizard = false
 
     var body: some View {
         NavigationStack {
@@ -22,6 +23,23 @@ struct SettingsView: View {
                             .pickerStyle(.segmented)
                         }
 
+                        GlassCard(title: "Claves gratuitas", icon: "wand.and.stars") {
+                            Text("Te guiamos paso a paso para conseguir tu clave de \(AIProvider.gemini.displayName) y de \(AIProvider.groq.displayName). Puedes repetirlo cuando quieras, también para reemplazar una clave.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Button {
+                                showWizard = true
+                            } label: {
+                                Label("Configurar claves gratuitas", systemImage: "key.viewfinder")
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 11)
+                                    .glass(in: Capsule(), material: .regularMaterial, tint: .blue)
+                            }
+                            .buttonStyle(.plain)
+                        }
+
                         providerCard(.groq)
                         providerCard(.gemini)
 
@@ -34,6 +52,9 @@ struct SettingsView: View {
                                 settings.systemPrompt = SettingsStore.defaultSystemPrompt
                             }
                             .font(.footnote.weight(.semibold))
+                            Text("Este texto se usa con la personalidad «Asistente». Las demás personalidades (Programador, Corrector y Redactor, Tutor, Creativo) tienen su propio prompt y se eligen desde el chat.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
 
                         GlassCard(title: "Memoria de la conversación", icon: "brain") {
@@ -61,6 +82,10 @@ struct SettingsView: View {
                 // Cierra el teclado al arrastrar. No se usa un gesto de toque sobre todo el ScrollView:
                 // se disparaba también al tocar un campo y cerraba el teclado antes de poder pegar la clave.
                 .scrollDismissesKeyboard(.interactively)
+            }
+            .sheet(isPresented: $showWizard) {
+                KeySetupWizard()
+                    .environmentObject(settings)
             }
             .navigationTitle("Ajustes")
             .navigationBarTitleDisplayMode(.inline)
