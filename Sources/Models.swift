@@ -126,6 +126,10 @@ struct ChatMessage: Identifiable, Equatable, Sendable, Codable {
     var files: [FileAttachment] = []
     /// Proveedor que procesó esta respuesta cuando la app la enrutó automáticamente (rawValue de AIProvider).
     var routedProvider: String?
+    /// Imágenes creadas por la IA (modo «Crear imagen»). Van aparte de `images` para no reenviarse como adjuntos.
+    var generatedImages: [GeneratedImage] = []
+    /// Mensaje enviado en modo «Crear imagen» (permite reintentar con el mismo modo).
+    var imageRequest = false
 
     init(
         role: ChatRole,
@@ -133,7 +137,9 @@ struct ChatMessage: Identifiable, Equatable, Sendable, Codable {
         isError: Bool = false,
         images: [Data] = [],
         files: [FileAttachment] = [],
-        routedProvider: String? = nil
+        routedProvider: String? = nil,
+        generatedImages: [GeneratedImage] = [],
+        imageRequest: Bool = false
     ) {
         self.role = role
         self.text = text
@@ -141,9 +147,18 @@ struct ChatMessage: Identifiable, Equatable, Sendable, Codable {
         self.images = images
         self.files = files
         self.routedProvider = routedProvider
+        self.generatedImages = generatedImages
+        self.imageRequest = imageRequest
     }
 
-    enum CodingKeys: String, CodingKey { case id, role, text, isError, images, files, routedProvider }
+    /// Respuesta del asistente todavía sin contenido (marcador mientras llega el texto o la imagen).
+    var isBlankAssistant: Bool {
+        role == .assistant && !isError && text.isEmpty && generatedImages.isEmpty
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, role, text, isError, images, files, routedProvider, generatedImages, imageRequest
+    }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -154,6 +169,8 @@ struct ChatMessage: Identifiable, Equatable, Sendable, Codable {
         images = try c.decodeIfPresent([Data].self, forKey: .images) ?? []
         files = try c.decodeIfPresent([FileAttachment].self, forKey: .files) ?? []
         routedProvider = try c.decodeIfPresent(String.self, forKey: .routedProvider)
+        generatedImages = try c.decodeIfPresent([GeneratedImage].self, forKey: .generatedImages) ?? []
+        imageRequest = try c.decodeIfPresent(Bool.self, forKey: .imageRequest) ?? false
     }
 }
 
@@ -241,6 +258,9 @@ final class SettingsStore: ObservableObject {
 
     static let defaultSystemPrompt = identityPrompt + " " + formatRules
 
+    /// Modelo de Orion para el modo «Crear imagen» (editable en Ajustes por si el proveedor lo retira).
+    static let defaultImageModel = "gemini-2.5-flash-image"
+
     /// Prompt por defecto de la versión anterior; si es el que está guardado, se actualiza al nuevo.
     private static let previousDefaultPrompts = [
         "Tu nombre es Lauv AI. Eres un asistente personal útil, claro y conciso. Si te preguntan quién eres, responde que eres Lauv AI. Responde siempre en el idioma del usuario.",
@@ -274,6 +294,9 @@ final class SettingsStore: ObservableObject {
     @Published var historyLimit: Int {
         didSet { UserDefaults.standard.set(historyLimit, forKey: "lauv.historyLimit") }
     }
+    @Published var imageModel: String {
+        didSet { UserDefaults.standard.set(imageModel, forKey: "lauv.imageModel") }
+    }
     @Published var personality: Personality {
         didSet { UserDefaults.standard.set(personality.rawValue, forKey: "lauv.personality") }
     }
@@ -295,6 +318,7 @@ final class SettingsStore: ObservableObject {
         let savedPrompt = d.string(forKey: "lauv.systemPrompt") ?? SettingsStore.defaultSystemPrompt
         systemPrompt = SettingsStore.previousDefaultPrompts.contains(savedPrompt) ? SettingsStore.defaultSystemPrompt : savedPrompt
         historyLimit = (d.object(forKey: "lauv.historyLimit") as? Int) ?? 20
+        imageModel = d.string(forKey: "lauv.imageModel") ?? SettingsStore.defaultImageModel
         personality = Personality(rawValue: d.string(forKey: "lauv.personality") ?? "") ?? .assistant
 
         // Limpieza de la versión anterior (OpenRouter / otros motores): borra claves y ajustes que ya no se usan.
@@ -304,6 +328,12 @@ final class SettingsStore: ObservableObject {
         for key in ["lauv.family", "lauv.mode", "lauv.modelOverrides", "lauv.maxTokens"] {
             d.removeObject(forKey: key)
         }
+    }
+
+    /// Modelo de imágenes en uso (el predeterminado si el campo está vacío).
+    var resolvedImageModel: String {
+        let custom = imageModel.trimmed
+        return custom.isEmpty ? Self.defaultImageModel : custom
     }
 
     /// Prompt de sistema efectivo según la personalidad activa.
