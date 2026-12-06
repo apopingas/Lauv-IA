@@ -12,6 +12,7 @@ struct SettingsView: View {
     private enum Field: Hashable {
         case key(AIProvider)
         case model(AIProvider)
+        case imageModel
         case prompt
     }
 
@@ -167,6 +168,19 @@ struct SettingsView: View {
                         .glass(in: Circle())
                 }
                 .accessibilityLabel("Modelos sugeridos")
+            }
+
+            if provider == .gemini {
+                TextField("Modelo de imágenes", text: $settings.imageModel)
+                    .focused($focusedField, equals: .imageModel)
+                    .submitLabel(.done)
+                    .onSubmit { focusedField = nil }
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .glassField()
+                Text("Se usa en el modo «Crear imagen». Por defecto: \(SettingsStore.defaultImageModel). La creación de imágenes puede requerir facturación activa en Google AI Studio.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Button {
