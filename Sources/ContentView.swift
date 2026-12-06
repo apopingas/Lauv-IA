@@ -16,6 +16,7 @@ struct ContentView: View {
     @State private var showSettings = false
     @State private var showPhotoPicker = false
     @State private var showCamera = false
+    @State private var showLiveCall = false
     @State private var showFileImporter = false
     @State private var showSetup = false
     @State private var showPaywall = false
@@ -169,6 +170,9 @@ struct ContentView: View {
         .fullScreenCover(isPresented: $showCamera) {
             CameraPicker { data in chat.addImages([data]) }
                 .ignoresSafeArea()
+        }
+        .fullScreenCover(isPresented: $showLiveCall) {
+            GeminiLiveView()
         }
         .alert(
             "Dictado",
@@ -366,6 +370,7 @@ struct ContentView: View {
 
     private var inputBar: some View {
         let canSend = !chat.input.trimmed.isEmpty || !chat.pendingImages.isEmpty || !chat.pendingFiles.isEmpty
+        let showsVoiceButton = !canSend && !chat.isLoading
         return VStack(spacing: 8) {
             if chat.imageMode {
                 imageModeChip
@@ -389,7 +394,17 @@ struct ContentView: View {
                         .transition(.scale.combined(with: .opacity))
                 }
 
-                sendButton(canSend: canSend)
+                // Campo vacío y sin envío en curso → voz en vivo; con texto → enviar.
+                Group {
+                    if showsVoiceButton {
+                        voiceButton
+                            .transition(.scale.combined(with: .opacity))
+                    } else {
+                        sendButton(canSend: canSend)
+                            .transition(.scale.combined(with: .opacity))
+                    }
+                }
+                .animation(.spring(response: 0.25, dampingFraction: 0.8), value: showsVoiceButton)
             }
         }
         .animation(.spring(response: 0.3, dampingFraction: 0.8), value: inputFocused)
@@ -520,6 +535,28 @@ struct ContentView: View {
                 .background(Color.primary.opacity(0.08), in: Circle())
         }
         .accessibilityLabel(dictation.isRecording ? "Detener dictado" : "Dictar mensaje")
+    }
+
+    private var voiceButton: some View {
+        Button {
+            dictation.stop()
+            inputFocused = false
+            showLiveCall = true
+        } label: {
+            Image(systemName: "waveform")
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 38, height: 38)
+                .background(
+                    Circle().fill(LinearGradient(
+                        colors: [LiveTheme.purple, LiveTheme.violet],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ))
+                )
+                .shadow(color: LiveTheme.violet.opacity(0.6), radius: 8)
+        }
+        .accessibilityLabel("Conversar por voz con Orión")
     }
 
     private func sendButton(canSend: Bool) -> some View {
