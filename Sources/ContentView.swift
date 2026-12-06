@@ -14,7 +14,6 @@ struct ContentView: View {
     @FocusState private var inputFocused: Bool
 
     @State private var showSettings = false
-    @State private var showHistory = false
     @State private var showPhotoPicker = false
     @State private var showCamera = false
     @State private var showFileImporter = false
@@ -22,24 +21,115 @@ struct ContentView: View {
     @State private var pickerItems: [PhotosPickerItem] = []
     @State private var dictationBase = ""
 
+    // Menú lateral de historial. `drawerOffset` es la posición en reposo (0 = abierto, -ancho = cerrado);
+    // `dragTranslation` es el desplazamiento en vivo del dedo y vuelve a 0 al soltar.
+    @State private var drawerOffset: CGFloat = -320
+    @State private var drawerWidth: CGFloat = 320
+    @GestureState private var dragTranslation: CGFloat = 0
+
     var body: some View {
+        ZStack(alignment: .leading) {
+            chatLayer
+
+            // Fondo atenuado: su opacidad sigue al panel y al tocarlo se cierra el menú.
+            Color.black
+                .opacity(0.45 * drawerProgress)
+                .ignoresSafeArea()
+                .onTapGesture { settleDrawer(open: false) }
+                .gesture(drawerDragGesture)
+                .allowsHitTesting(drawerProgress > 0.01)
+
+            if drawerProgress > 0.001 {
+                historyDrawer
+                    .transition(.identity)
+            }
+        }
+        .background {
+            GeometryReader { proxy in
+                Color.clear
+                    .onChange(of: proxy.size.width, initial: true) { _, width in
+                        drawerWidth = min(width * 0.8, 320)
+                    }
+            }
+        }
+        .onChange(of: drawerWidth) { _, newWidth in
+            // Si el menú está cerrado, mantenerlo exactamente fuera de pantalla con el nuevo ancho.
+            if drawerOffset < 0 { drawerOffset = -newWidth }
+        }
+    }
+
+    // MARK: Menú lateral de historial
+
+    private var drawerX: CGFloat {
+        min(0, max(-drawerWidth, drawerOffset + dragTranslation))
+    }
+
+    private var drawerProgress: CGFloat {
+        guard drawerWidth > 0 else { return 0 }
+        return max(0, min(1, (drawerX + drawerWidth) / drawerWidth))
+    }
+
+    /// Arrastre horizontal: el panel sigue al dedo en tiempo real. Los gestos verticales se ignoran
+    /// para no interferir con el scroll del chat.
+    private var drawerDragGesture: some Gesture {
+        DragGesture(minimumDistance: 12)
+            .updating($dragTranslation) { value, state, _ in
+                let dx = value.translation.width
+                let dy = value.translation.height
+                state = abs(dx) > abs(dy) ? dx : 0
+            }
+            .onEnded { value in
+                let dx = value.translation.width
+                let dy = value.translation.height
+                guard abs(dx) > abs(dy) else { return }
+                let projected = min(0, max(-drawerWidth, drawerOffset + value.predictedEndTranslation.width))
+                settleDrawer(open: projected > -drawerWidth / 2)
+            }
+    }
+
+    private func settleDrawer(open: Bool) {
+        let wasOpen = drawerOffset == 0
+        if open {
+            inputFocused = false
+            if !wasOpen { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+        }
+        withAnimation(.interactiveSpring(response: 0.32, dampingFraction: 0.85)) {
+            drawerOffset = open ? 0 : -drawerWidth
+        }
+    }
+
+    private var historyDrawer: some View {
+        HistoryView(onClose: { settleDrawer(open: false) })
+            .frame(width: drawerWidth)
+            .frame(maxHeight: .infinity)
+            .background {
+                UnevenRoundedRectangle(bottomTrailingRadius: 36, topTrailingRadius: 36, style: .continuous)
+                    .fill(.regularMaterial)
+                    .overlay {
+                        UnevenRoundedRectangle(bottomTrailingRadius: 36, topTrailingRadius: 36, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5)
+                    }
+                    .shadow(color: .black.opacity(0.35 * drawerProgress), radius: 24, x: 8, y: 0)
+                    .ignoresSafeArea()
+            }
+            .overlay(alignment: .trailing) {
+                // Franja para cerrar arrastrando sin chocar con el deslizar para borrar/renombrar de la lista.
+                Color.clear
+                    .frame(width: 28)
+                    .contentShape(Rectangle())
+                    .gesture(drawerDragGesture)
+            }
+            .offset(x: drawerX)
+    }
+
+    // MARK: Capa del chat
+
+    private var chatLayer: some View {
         ZStack {
             LiquidBackground(calm: !chat.messages.isEmpty).ignoresSafeArea()
             messagesList
         }
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 30)
-                .onEnded { value in
-                    let dx = value.translation.width
-                    let dy = value.translation.height
-                    // Gesto claramente horizontal, de izquierda a derecha.
-                    if dx > 80, abs(dy) < dx * 0.5, !showHistory {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        inputFocused = false
-                        showHistory = true
-                    }
-                }
-        )
+        .simultaneousGesture(drawerDragGesture)
         .safeAreaInset(edge: .top, spacing: 0) { header }
         .safeAreaInset(edge: .bottom, spacing: 0) { inputBar }
         .task {
@@ -49,7 +139,7 @@ struct ContentView: View {
         // Háptico sutil al cambiar de proveedor (selector de la cabecera, Ajustes o cambio sugerido).
         .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.7), trigger: settings.provider)
         .onChange(of: settings.provider) { _, provider in
-            if !provider.supportsImages { chat.pendingImages = [] }
+            if !provider.supportsImages && !chat.imageMode { chat.pendingImages = [] }
         }
         .sheet(isPresented: $showSettings) {
             SettingsView()
@@ -57,11 +147,6 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showSetup) {
             KeySetupWizard()
-                .environmentObject(settings)
-        }
-        .sheet(isPresented: $showHistory) {
-            HistoryView()
-                .environmentObject(chat)
                 .environmentObject(settings)
         }
         .photosPicker(
@@ -94,46 +179,52 @@ struct ContentView: View {
     // MARK: Cabecera
 
     private var header: some View {
-        HStack(spacing: 10) {
+        HStack(alignment: .center, spacing: 12) {
+            // Bloque 1: botón circular independiente (abre el historial).
             Button {
-                showHistory = true
+                settleDrawer(open: true)
             } label: {
                 Image(systemName: "line.3.horizontal")
             }
             .buttonStyle(GlassIconButtonStyle())
             .accessibilityLabel("Historial de chats")
 
+            // Bloque 2: texto libre sobre el fondo (sin burbuja, borde ni cristal).
             VStack(alignment: .leading, spacing: 2) {
                 Text("Lauv AI")
                     .font(.title3.weight(.bold))
-                HStack(spacing: 10) {
+                    .lineLimit(1)
+                HStack(spacing: 12) {
                     modelMenu
                     personalityMenu
                 }
             }
+            .layoutPriority(1)
 
-            Spacer()
+            Spacer(minLength: 0)
 
-            Button {
-                chat.newConversation()
-            } label: {
-                Image(systemName: "square.and.pencil")
+            // Bloque 3: cápsula independiente con las dos acciones.
+            HStack(spacing: 2) {
+                Button {
+                    chat.newConversation()
+                } label: {
+                    Image(systemName: "square.and.pencil")
+                }
+                .buttonStyle(HeaderActionButtonStyle())
+                .accessibilityLabel("Nueva conversación")
+
+                Button {
+                    showSettings = true
+                } label: {
+                    Image(systemName: "ellipsis")
+                }
+                .buttonStyle(HeaderActionButtonStyle())
+                .accessibilityLabel("Ajustes")
             }
-            .buttonStyle(GlassIconButtonStyle())
-            .accessibilityLabel("Nueva conversación")
-
-            Button {
-                showSettings = true
-            } label: {
-                Image(systemName: "slider.horizontal.3")
-            }
-            .buttonStyle(GlassIconButtonStyle())
-            .accessibilityLabel("Ajustes")
+            .padding(.horizontal, 4)
+            .padding(.vertical, 2)
+            .glass(in: Capsule(), material: .regularMaterial)
         }
-        .padding(.leading, 8)
-        .padding(.trailing, 8)
-        .padding(.vertical, 8)
-        .glass(in: RoundedRectangle(cornerRadius: 28, style: .continuous), material: .regularMaterial)
         .padding(.horizontal, 12)
         .padding(.top, 4)
         .padding(.bottom, 6)
@@ -144,7 +235,7 @@ struct ContentView: View {
             Button("Configurar ahora") { showSetup = true }
             Button("Ahora no", role: .cancel) {}
         } message: {
-            Text("Los archivos y los enlaces se procesan siempre con \(AIProvider.gemini.displayName). Configura su clave gratuita en un minuto; tu mensaje y los adjuntos se conservan.")
+            Text("Los archivos, los enlaces y la creación de imágenes se procesan con \(AIProvider.gemini.displayName). Configura su clave en un minuto; tu mensaje y los adjuntos se conservan.")
         }
     }
 
@@ -168,6 +259,7 @@ struct ContentView: View {
             }
             .font(.caption)
             .foregroundStyle(.secondary)
+            .fixedSize(horizontal: true, vertical: false)
         }
         .accessibilityLabel("Elegir proveedor")
     }
@@ -196,6 +288,7 @@ struct ContentView: View {
             }
             .font(.caption)
             .foregroundStyle(.secondary)
+            .fixedSize(horizontal: true, vertical: false)
         }
         .accessibilityLabel("Elegir personalidad")
     }
@@ -215,8 +308,8 @@ struct ContentView: View {
                         .padding(.top, 60)
                     }
                     ForEach(chat.messages) { message in
-                        if message.role == .assistant && message.text.isEmpty && !message.isError {
-                            ThinkingBubble()
+                        if message.isBlankAssistant {
+                            ThinkingBubble(label: chat.isGeneratingImage ? "Creando imagen…" : "Pensando…")
                         } else {
                             MessageBubble(
                                 message: message,
@@ -258,13 +351,16 @@ struct ContentView: View {
     private var inputBar: some View {
         let canSend = !chat.input.trimmed.isEmpty || !chat.pendingImages.isEmpty || !chat.pendingFiles.isEmpty
         return VStack(spacing: 8) {
+            if chat.imageMode {
+                imageModeChip
+            }
             if !chat.pendingImages.isEmpty || !chat.pendingFiles.isEmpty {
                 attachmentStrip
             }
             HStack(alignment: .bottom, spacing: 8) {
                 attachMenu
 
-                TextField("Escribe un mensaje…", text: $chat.input, axis: .vertical)
+                TextField(chat.imageMode ? "Describe la imagen que quieres crear…" : "Escribe un mensaje…", text: $chat.input, axis: .vertical)
                     .focused($inputFocused)
                     .lineLimit(1...5)
                     .padding(.vertical, 9)
@@ -290,7 +386,7 @@ struct ContentView: View {
         .padding(.top, 6)
         .padding(.bottom, 6)
         .alert(
-            "Archivo adjunto",
+            "Aviso",
             isPresented: Binding(
                 get: { chat.attachmentNotice != nil },
                 set: { if !$0 { chat.attachmentNotice = nil } }
@@ -328,9 +424,45 @@ struct ContentView: View {
         }
     }
 
+    /// Indicador del modo «Crear imagen» (se desactiva con la X o desde el menú +).
+    private var imageModeChip: some View {
+        HStack {
+            HStack(spacing: 6) {
+                Image(systemName: "wand.and.stars")
+                Text("Crear imagen · \(AIProvider.gemini.displayName)")
+                    .lineLimit(1)
+                Button {
+                    chat.imageMode = false
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .symbolRenderingMode(.hierarchical)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Salir del modo Crear imagen")
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(Color.purple)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Color.purple.opacity(0.18), in: Capsule())
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 6)
+    }
+
     private var attachMenu: some View {
         Menu {
-            if settings.provider.supportsImages {
+            Button {
+                chat.imageMode.toggle()
+            } label: {
+                Label(chat.imageMode ? "Salir de «Crear imagen»" : "Crear imagen", systemImage: "wand.and.stars")
+            }
+
+            Divider()
+
+            // En modo «Crear imagen» las fotos sirven de referencia y se envían siempre a Orion.
+            if settings.provider.supportsImages || chat.imageMode {
                 Button {
                     showPhotoPicker = true
                 } label: {
@@ -351,13 +483,14 @@ struct ContentView: View {
                 }
             }
         } label: {
-            Image(systemName: "plus")
+            Image(systemName: chat.imageMode ? "wand.and.stars" : "plus")
                 .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(chat.imageMode ? Color.purple : Color.primary)
                 .frame(width: 38, height: 38)
                 .background(Color.primary.opacity(0.08), in: Circle())
         }
         .disabled(settings.provider.supportsImages && chat.pendingImages.count >= ChatViewModel.maxAttachments)
-        .accessibilityLabel("Adjuntar imagen")
+        .accessibilityLabel("Adjuntar o crear imagen")
     }
 
     private var micButton: some View {
@@ -387,7 +520,11 @@ struct ContentView: View {
                 .foregroundStyle(.white)
                 .frame(width: 38, height: 38)
                 .background(
-                    Circle().fill(LinearGradient(colors: [.blue, .indigo], startPoint: .top, endPoint: .bottom))
+                    Circle().fill(LinearGradient(
+                        colors: chat.imageMode ? [.purple, .indigo] : [.blue, .indigo],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ))
                 )
                 .contentTransition(.symbolEffect(.replace))
         }
@@ -566,15 +703,20 @@ struct MessageBubble: View, Equatable {
             .glass(in: shape, material: .regularMaterial, tint: .blue)
         } else {
             VStack(alignment: .leading, spacing: 8) {
+                if !message.generatedImages.isEmpty {
+                    GeneratedImagesView(images: message.generatedImages)
+                }
                 assistantBody
                 if let routed = message.routedProvider.flatMap({ AIProvider(rawValue: $0) }) {
                     Label("Procesado con \(routed.displayName)", systemImage: "arrow.triangle.branch")
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(.secondary)
                 }
-                HStack(spacing: 18) {
-                    copyButton
-                    exportMenu
+                if !message.text.isEmpty {
+                    HStack(spacing: 18) {
+                        copyButton
+                        exportMenu
+                    }
                 }
             }
             .padding(14)
@@ -688,6 +830,7 @@ struct MessageBubble: View, Equatable {
 }
 
 struct ThinkingBubble: View {
+    var label = "Pensando…"
     @State private var animating = false
 
     var body: some View {
@@ -706,7 +849,7 @@ struct ThinkingBubble: View {
                             )
                     }
                 }
-                Text("Pensando…")
+                Text(label)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -716,6 +859,21 @@ struct ThinkingBubble: View {
             Spacer()
         }
         .onAppear { animating = true }
-        .accessibilityLabel("La IA está pensando")
+        .accessibilityLabel(label)
+    }
+}
+
+// MARK: - Botones de la cápsula de acciones (cabecera)
+
+private struct HeaderActionButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 17, weight: .semibold))
+            .foregroundStyle(.primary)
+            .frame(width: 40, height: 40)
+            .contentShape(Circle())
+            .opacity(configuration.isPressed ? 0.55 : 1)
+            .scaleEffect(configuration.isPressed ? 0.92 : 1)
+            .animation(.spring(response: 0.25, dampingFraction: 0.7), value: configuration.isPressed)
     }
 }
