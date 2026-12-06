@@ -16,6 +16,7 @@ enum AIError: LocalizedError {
     case network(URLError)
     case blocked(String)
     case emptyResponse
+    case noImage
     case invalidURL
 
     var errorDescription: String? {
@@ -60,6 +61,8 @@ enum AIError: LocalizedError {
             return "El proveedor bloqueó la respuesta por sus filtros de seguridad (\(reason)). Prueba a reformular tu mensaje."
         case .emptyResponse:
             return "El proveedor devolvió una respuesta vacía."
+        case .noImage:
+            return "El modelo no devolvió ninguna imagen. Prueba con otra descripción."
         case .invalidURL:
             return "El nombre del modelo no es válido."
         }
@@ -72,6 +75,12 @@ enum AIError: LocalizedError {
 }
 
 // MARK: - Servicio
+
+/// Resultado del modo «Crear imagen»: las imágenes y el texto que las acompañe (puede venir vacío).
+struct GeneratedImageResult: Sendable {
+    let images: [Data]
+    let text: String
+}
 
 private enum StreamFormat {
     case openAI   // Groq: SSE compatible con OpenAI
@@ -154,6 +163,79 @@ struct AIService: Sendable {
         }
     }
 
+    /// Crea una imagen con el modelo de imágenes de Orion (`generateContent`, sin streaming).
+    /// Las imágenes de referencia, si las hay, permiten editar o inspirarse en ellas.
+    func generateImage(prompt: String, references: [Data], apiKey: String, model: String) async throws -> GeneratedImageResult {
+        let key = apiKey.trimmed
+        guard !key.isEmpty else { throw AIError.missingKey(.gemini) }
+
+        let name = Self.geminiModelName(model)
+        guard let encoded = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else {
+            throw AIError.invalidURL
+        }
+
+        var parts: [[String: Any]] = []
+        for reference in references {
+            parts.append(["inlineData": ["mimeType": "image/jpeg", "data": reference.base64EncodedString()]])
+        }
+        parts.append(["text": prompt])
+
+        let body: [String: Any] = [
+            "contents": [["role": "user", "parts": parts]],
+            // Los modelos de imagen de Gemini piden texto e imagen como modalidades de salida.
+            "generationConfig": ["responseModalities": ["TEXT", "IMAGE"]]
+        ]
+
+        let request = try Self.makeRequest(
+            url: "https://generativelanguage.googleapis.com/v1beta/models/\(encoded):generateContent",
+            headers: ["x-goog-api-key": key],
+            body: body,
+            stream: false
+        )
+
+        do {
+            let data = try await perform(request, provider: .gemini, model: name)
+            return try Self.extractImages(from: data)
+        } catch AIError.modelNotFound(let missing, _) {
+            // «Cargar modelos disponibles» no lista modelos de imagen: el aviso apunta al campo correcto.
+            throw AIError.badRequest("El modelo de imágenes «\(missing)» no está disponible con tu clave. Cámbialo en Ajustes › \(AIProvider.gemini.displayName) › Modelo de imágenes.")
+        }
+    }
+
+    private static func extractImages(from data: Data) throws -> GeneratedImageResult {
+        guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            throw AIError.noImage
+        }
+        if let error = json["error"] { throw AIError.provider(message(from: error)) }
+        if let feedback = json["promptFeedback"] as? [String: Any],
+           let reason = feedback["blockReason"] as? String {
+            throw AIError.blocked(reason)
+        }
+        guard let candidate = (json["candidates"] as? [[String: Any]])?.first else { throw AIError.noImage }
+
+        let parts = ((candidate["content"] as? [String: Any])?["parts"] as? [[String: Any]]) ?? []
+        var images: [Data] = []
+        var texts: [String] = []
+
+        for part in parts {
+            if let text = part["text"] as? String { texts.append(text) }
+            // La API puede responder en camelCase o en snake_case.
+            let inline = (part["inlineData"] as? [String: Any]) ?? (part["inline_data"] as? [String: Any])
+            if let encoded = inline?["data"] as? String, let bytes = Data(base64Encoded: encoded) {
+                images.append(bytes)
+            }
+        }
+
+        let text = texts.joined(separator: "\n").trimmed
+        if images.isEmpty && text.isEmpty {
+            if let finish = candidate["finishReason"] as? String, finish != "STOP", finish != "MAX_TOKENS" {
+                throw AIError.blocked(finish)
+            }
+            throw AIError.noImage
+        }
+        return GeneratedImageResult(images: images, text: text)
+    }
+
     /// Genera un título corto para un chat a partir de su primer mensaje (y el inicio de la respuesta).
     /// Es una petición pequeña: no envía imágenes ni el resto del historial.
     func title(userText: String, hasImages: Bool, assistantText: String, config: AIConfig) async throws -> String {
@@ -210,9 +292,15 @@ struct AIService: Sendable {
     /// y fusiona turnos consecutivos del mismo rol (Gemini lo requiere).
     /// `allowImages` indica si el proveedor puede leer imágenes y PDF (Orion).
     private static func prepareTurns(_ history: [ChatMessage], limit: Int, allowImages: Bool) -> [ChatMessage] {
-        let cleaned: [ChatMessage] = history.filter { message in
-            if message.isError { return false }
-            return !(message.text.trimmed.isEmpty && message.images.isEmpty && message.files.isEmpty)
+        let cleaned: [ChatMessage] = history.compactMap { message in
+            if message.isError { return nil }
+            var turn = message
+            // Una imagen creada por la IA no se reenvía, pero el turno debe existir para mantener la alternancia.
+            if !turn.generatedImages.isEmpty && turn.text.trimmed.isEmpty {
+                turn.text = "[Se creó una imagen con la petición anterior.]"
+            }
+            if turn.text.trimmed.isEmpty && turn.images.isEmpty && turn.files.isEmpty { return nil }
+            return turn
         }
 
         var turns = Array(cleaned.suffix(max(1, limit)))
