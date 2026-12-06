@@ -31,7 +31,7 @@
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Lauv AI guarda en tu galería las imágenes que creas cuando pulsas «Guardar en Fotos».</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Lauv AI usa el micrófono para dictar mensajes y, más adelante, para conversar por voz.</string>
+	<string>Lauv AI necesita acceso al micrófono para conversar por voz en tiempo real con Orión.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Lauv AI usa el reconocimiento de voz para convertir tu dictado en texto.</string>
 	<key>UIApplicationSceneManifest</key>
