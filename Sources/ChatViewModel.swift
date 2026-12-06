@@ -12,6 +12,9 @@ final class ChatViewModel: ObservableObject {
     @Published var attachmentNotice: String?
     /// Se activa cuando hay archivos o enlaces pero falta la clave de Orion (para ofrecer configurarla).
     @Published var geminiKeyRequired = false
+    /// Modo «Crear imagen»: el siguiente mensaje se envía al modelo de imágenes de Orion.
+    @Published var imageMode = false
+    @Published private(set) var isGeneratingImage = false
     @Published private(set) var isLoading = false
     /// Sube con cada fragmento recibido para que la vista haga scroll al final.
     @Published private(set) var scrollTick = 0
@@ -49,6 +52,7 @@ final class ChatViewModel: ObservableObject {
         input = ""
         pendingImages = []
         pendingFiles = []
+        imageMode = false
     }
 
     func newConversation() {
@@ -59,6 +63,7 @@ final class ChatViewModel: ObservableObject {
         input = ""
         pendingImages = []
         pendingFiles = []
+        imageMode = false
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 
@@ -128,6 +133,11 @@ final class ChatViewModel: ObservableObject {
         let text = input.trimmed
         guard (!text.isEmpty || !pendingImages.isEmpty || !pendingFiles.isEmpty), !isLoading else { return }
 
+        if imageMode {
+            sendImageRequest(text: text, using: settings)
+            return
+        }
+
         let draft = ChatMessage(role: .user, text: text, images: pendingImages, files: pendingFiles)
 
         // Archivos, imágenes y enlaces se procesan siempre con Orion: sin su clave no se envía
@@ -150,9 +160,103 @@ final class ChatViewModel: ObservableObject {
         if messages.last?.isError == true { messages.removeLast() }
         // Si quedó una respuesta parcial, se regenera desde el último mensaje del usuario.
         while messages.last?.role == .assistant { messages.removeLast() }
-        guard messages.last?.role == .user else { return }
+        guard let last = messages.last, last.role == .user else { return }
         Haptics.sendMessage()
-        requestReply(settings: settings)
+        if last.imageRequest {
+            requestImage(settings: settings)
+        } else {
+            requestReply(settings: settings)
+        }
+    }
+
+    // MARK: Crear imagen
+
+    private func sendImageRequest(text: String, using settings: SettingsStore) {
+        guard !text.isEmpty else {
+            attachmentNotice = "Describe la imagen que quieres crear."
+            return
+        }
+        guard pendingFiles.isEmpty else {
+            attachmentNotice = "En el modo «Crear imagen» solo se pueden usar imágenes de referencia, no documentos."
+            return
+        }
+        // Sin clave de Orion no se envía (se conserva lo escrito) y se ofrece configurarla.
+        guard !settings.geminiKey.trimmed.isEmpty else {
+            geminiKeyRequired = true
+            return
+        }
+
+        let draft = ChatMessage(role: .user, text: text, images: pendingImages, imageRequest: true)
+        input = ""
+        pendingImages = []
+        Haptics.sendMessage()
+        messages.append(draft)
+        requestImage(settings: settings)
+    }
+
+    private func requestImage(settings: SettingsStore) {
+        guard let userMessage = messages.last, userMessage.role == .user else { return }
+        save()
+
+        let config = settings.makeConfig(for: .gemini)
+        let model = settings.resolvedImageModel
+        let routed: String? = settings.provider == .gemini ? nil : AIProvider.gemini.rawValue
+        let prompt = userMessage.text
+        let references = userMessage.images
+
+        let placeholder = ChatMessage(role: .assistant, text: "", routedProvider: routed)
+        let replyID = placeholder.id
+        messages.append(placeholder)
+
+        let myRun = UUID()
+        runID = myRun
+        isLoading = true
+        isGeneratingImage = true
+
+        task = Task { [weak self] in
+            do {
+                let result = try await AIService.shared.generateImage(
+                    prompt: prompt,
+                    references: references,
+                    apiKey: config.apiKey,
+                    model: model
+                )
+                guard let self, self.runID == myRun else { return }
+                self.finishImage(replyID: replyID, result: result, error: nil, routed: routed, config: config)
+            } catch is CancellationError {
+                return
+            } catch {
+                guard let self, self.runID == myRun else { return }
+                self.finishImage(replyID: replyID, result: nil, error: error, routed: routed, config: config)
+            }
+        }
+    }
+
+    private func finishImage(replyID: UUID, result: GeneratedImageResult?, error: Error?, routed: String?, config: AIConfig) {
+        isLoading = false
+        isGeneratingImage = false
+        task = nil
+
+        if let result, !result.images.isEmpty,
+           let index = messages.lastIndex(where: { $0.id == replyID }) {
+            messages[index].generatedImages = result.images.map { GeneratedImage(data: $0) }
+            messages[index].text = result.text
+            scrollTick &+= 1
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            save()
+            generateTitleIfNeeded(config: config)
+            return
+        }
+
+        removeEmptyPlaceholder()
+        if let result, !result.text.isEmpty {
+            // El modelo contestó solo con texto (p. ej. explicando por qué no puede crear esa imagen).
+            messages.append(ChatMessage(role: .assistant, text: result.text, routedProvider: routed))
+        } else {
+            let failure: Error = error ?? AIError.noImage
+            messages.append(ChatMessage(role: .assistant, text: failure.localizedDescription, isError: true))
+        }
+        save()
     }
 
     func cancel() {
@@ -161,6 +265,7 @@ final class ChatViewModel: ObservableObject {
         runID = UUID()
         let wasLoading = isLoading
         isLoading = false
+        isGeneratingImage = false
         if wasLoading {
             removeEmptyPlaceholder()
             save()
@@ -244,7 +349,7 @@ final class ChatViewModel: ObservableObject {
     }
 
     private func removeEmptyPlaceholder() {
-        if let last = messages.last, last.role == .assistant, last.text.isEmpty, !last.isError {
+        if let last = messages.last, last.isBlankAssistant {
             messages.removeLast()
         }
     }
@@ -254,7 +359,7 @@ final class ChatViewModel: ObservableObject {
     /// Tras el primer intercambio, pide a la IA un título corto basado en el primer mensaje.
     private func generateTitleIfNeeded(config: AIConfig) {
         guard let target = conversation else { return }
-        let stored = messages.filter { !$0.isError && !($0.role == .assistant && $0.text.isEmpty) }
+        let stored = messages.filter { !$0.isError && !$0.isBlankAssistant }
         guard stored.count == 2, stored[0].role == .user, stored[1].role == .assistant else { return }
         // Solo si el título sigue siendo el provisional (no pisa uno renombrado a mano).
         guard target.title == Self.makeTitle(from: stored) else { return }
@@ -297,7 +402,7 @@ final class ChatViewModel: ObservableObject {
 
     private func save() {
         guard let context else { return }
-        let stored = messages.filter { !$0.isError && !($0.role == .assistant && $0.text.isEmpty) }
+        let stored = messages.filter { !$0.isError && !$0.isBlankAssistant }
         guard !stored.isEmpty else { return }
 
         let target: Conversation
