@@ -17,6 +17,8 @@ struct ContentView: View {
     @State private var showHistory = false
     @State private var showPhotoPicker = false
     @State private var showCamera = false
+    @State private var showFileImporter = false
+    @State private var showSetup = false
     @State private var pickerItems: [PhotosPickerItem] = []
     @State private var dictationBase = ""
 
@@ -40,12 +42,21 @@ struct ContentView: View {
         )
         .safeAreaInset(edge: .top, spacing: 0) { header }
         .safeAreaInset(edge: .bottom, spacing: 0) { inputBar }
-        .task { chat.attach(modelContext) }
+        .task {
+            chat.attach(modelContext)
+            presentSetupIfFirstLaunch()
+        }
+        // Háptico sutil al cambiar de proveedor (selector de la cabecera, Ajustes o cambio sugerido).
+        .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.7), trigger: settings.provider)
         .onChange(of: settings.provider) { _, provider in
             if !provider.supportsImages { chat.pendingImages = [] }
         }
         .sheet(isPresented: $showSettings) {
             SettingsView()
+                .environmentObject(settings)
+        }
+        .sheet(isPresented: $showSetup) {
+            KeySetupWizard()
                 .environmentObject(settings)
         }
         .sheet(isPresented: $showHistory) {
@@ -95,7 +106,10 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Lauv AI")
                     .font(.title3.weight(.bold))
-                modelMenu
+                HStack(spacing: 10) {
+                    modelMenu
+                    personalityMenu
+                }
             }
 
             Spacer()
@@ -123,6 +137,15 @@ struct ContentView: View {
         .padding(.horizontal, 12)
         .padding(.top, 4)
         .padding(.bottom, 6)
+        .alert(
+            "Falta la clave de \(AIProvider.gemini.displayName)",
+            isPresented: $chat.geminiKeyRequired
+        ) {
+            Button("Configurar ahora") { showSetup = true }
+            Button("Ahora no", role: .cancel) {}
+        } message: {
+            Text("Los archivos y los enlaces se procesan siempre con \(AIProvider.gemini.displayName). Configura su clave gratuita en un minuto; tu mensaje y los adjuntos se conservan.")
+        }
     }
 
     /// Selector de proveedor: muestra solo el alias, nunca el nombre comercial.
@@ -150,6 +173,34 @@ struct ContentView: View {
             .foregroundStyle(.secondary)
         }
         .accessibilityLabel("Elegir proveedor")
+    }
+
+    /// Selector de personalidad (system prompt) activa.
+    private var personalityMenu: some View {
+        Menu {
+            ForEach(Personality.allCases) { personality in
+                Button {
+                    settings.personality = personality
+                } label: {
+                    if settings.personality == personality {
+                        Label(personality.displayName, systemImage: "checkmark")
+                    } else {
+                        Label(personality.displayName, systemImage: personality.symbol)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: settings.personality.symbol)
+                Text(settings.personality.shortName)
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .bold))
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+        .accessibilityLabel("Elegir personalidad")
     }
 
     // MARK: Mensajes
@@ -208,9 +259,9 @@ struct ContentView: View {
     // MARK: Barra de escritura flotante
 
     private var inputBar: some View {
-        let canSend = !chat.input.trimmed.isEmpty || !chat.pendingImages.isEmpty
+        let canSend = !chat.input.trimmed.isEmpty || !chat.pendingImages.isEmpty || !chat.pendingFiles.isEmpty
         return VStack(spacing: 8) {
-            if !chat.pendingImages.isEmpty {
+            if !chat.pendingImages.isEmpty || !chat.pendingFiles.isEmpty {
                 attachmentStrip
             }
             HStack(alignment: .bottom, spacing: 8) {
@@ -220,6 +271,8 @@ struct ContentView: View {
                     .focused($inputFocused)
                     .lineLimit(1...5)
                     .padding(.vertical, 9)
+
+                fileButton
 
                 // Micrófono contextual: solo con el campo de texto enfocado (o mientras se dicta).
                 if inputFocused || dictation.isRecording {
@@ -239,6 +292,43 @@ struct ContentView: View {
         .padding(.horizontal, 12)
         .padding(.top, 6)
         .padding(.bottom, 6)
+        .alert(
+            "Archivo adjunto",
+            isPresented: Binding(
+                get: { chat.attachmentNotice != nil },
+                set: { if !$0 { chat.attachmentNotice = nil } }
+            )
+        ) {
+            Button("Aceptar", role: .cancel) {}
+        } message: {
+            Text(chat.attachmentNotice ?? "")
+        }
+    }
+
+    /// Botón discreto para adjuntar PDF, texto, CSV, JSON, Markdown, código fuente o imágenes.
+    private var fileButton: some View {
+        Button {
+            showFileImporter = true
+        } label: {
+            Image(systemName: "paperclip")
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 32, height: 38)
+        }
+        .disabled(chat.pendingFiles.count >= ChatViewModel.maxFiles)
+        .accessibilityLabel("Adjuntar archivo")
+        .fileImporter(
+            isPresented: $showFileImporter,
+            allowedContentTypes: AttachmentLoader.allowedTypes,
+            allowsMultipleSelection: true
+        ) { result in
+            switch result {
+            case .success(let urls):
+                Task { await chat.addFiles(from: urls) }
+            case .failure(let error):
+                chat.attachmentNotice = error.localizedDescription
+            }
+        }
     }
 
     private var attachMenu: some View {
@@ -312,6 +402,10 @@ struct ContentView: View {
     private var attachmentStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
+                ForEach(chat.pendingFiles) { file in
+                    FileChip(file: file, onRemove: { chat.removePendingFile(id: file.id) })
+                        .padding(.top, 6)
+                }
                 ForEach(Array(chat.pendingImages.enumerated()), id: \.offset) { index, data in
                     ZStack(alignment: .topTrailing) {
                         if let image = UIImage(data: data) {
@@ -351,6 +445,15 @@ struct ContentView: View {
                 chat.input = dictationBase.isEmpty ? transcript : dictationBase + " " + transcript
             }
         }
+    }
+
+    /// Muestra el asistente de claves solo la primera vez que se entra sin ninguna clave guardada.
+    private func presentSetupIfFirstLaunch() {
+        let defaults = UserDefaults.standard
+        guard !defaults.bool(forKey: "lauv.setupShown") else { return }
+        guard settings.groqKey.trimmed.isEmpty && settings.geminiKey.trimmed.isEmpty else { return }
+        defaults.set(true, forKey: "lauv.setupShown")
+        showSetup = true
     }
 
     private func loadPicked(_ items: [PhotosPickerItem]) async {
@@ -448,6 +551,13 @@ struct MessageBubble: View, Equatable {
             errorBubble
         } else if message.role == .user {
             VStack(alignment: .trailing, spacing: 8) {
+                if !message.files.isEmpty {
+                    VStack(alignment: .trailing, spacing: 6) {
+                        ForEach(message.files) { file in
+                            FileChip(file: file)
+                        }
+                    }
+                }
                 if !message.images.isEmpty { imageRow }
                 if !message.text.isEmpty {
                     Text(message.text)
@@ -460,6 +570,11 @@ struct MessageBubble: View, Equatable {
         } else {
             VStack(alignment: .leading, spacing: 8) {
                 assistantBody
+                if let routed = message.routedProvider.flatMap({ AIProvider(rawValue: $0) }) {
+                    Label("Procesado con \(routed.displayName)", systemImage: "arrow.triangle.branch")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                }
                 HStack(spacing: 18) {
                     copyButton
                     exportMenu
