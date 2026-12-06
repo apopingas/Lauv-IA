@@ -18,6 +18,8 @@ struct ContentView: View {
     @State private var showCamera = false
     @State private var showFileImporter = false
     @State private var showSetup = false
+    @State private var showPaywall = false
+    @AppStorage("userSubscriptionPlan") private var subscriptionPlan: String = "free"
     @State private var pickerItems: [PhotosPickerItem] = []
     @State private var dictationBase = ""
 
@@ -129,6 +131,8 @@ struct ContentView: View {
             LiquidBackground(calm: !chat.messages.isEmpty).ignoresSafeArea()
             messagesList
         }
+        // Desenfoque progresivo bajo la cabecera (la cabecera, como safeAreaInset, queda por encima).
+        .overlay(alignment: .top) { HeaderBlurBackdrop() }
         .simultaneousGesture(drawerDragGesture)
         .safeAreaInset(edge: .top, spacing: 0) { header }
         .safeAreaInset(edge: .bottom, spacing: 0) { inputBar }
@@ -148,6 +152,9 @@ struct ContentView: View {
         .sheet(isPresented: $showSetup) {
             KeySetupWizard()
                 .environmentObject(settings)
+        }
+        .sheet(isPresented: $showPaywall) {
+            PaywallView()
         }
         .photosPicker(
             isPresented: $showPhotoPicker,
@@ -243,11 +250,20 @@ struct ContentView: View {
     private var modelMenu: some View {
         Menu {
             ForEach(AIProvider.allCases) { provider in
+                // Claude requiere Plan Pro o Ultra: en el plan gratis muestra el candado y abre los planes.
+                let locked = provider == .claude && subscriptionPlan == "free"
                 Button {
-                    settings.provider = provider
+                    if locked {
+                        showPaywall = true
+                    } else {
+                        settings.provider = provider
+                    }
                 } label: {
-                    Label(provider.displayName, systemImage: settings.provider == provider ? "checkmark" : provider.symbol)
-                    Text(provider.tagline)
+                    Label(
+                        provider.displayName,
+                        systemImage: locked ? "lock.fill" : (settings.provider == provider ? "checkmark" : provider.symbol)
+                    )
+                    Text(locked ? "Requiere Plan Pro o Ultra" : provider.tagline)
                 }
             }
         } label: {
