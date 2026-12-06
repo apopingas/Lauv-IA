@@ -4,11 +4,13 @@ import Foundation
 
 enum AIError: LocalizedError {
     case missingKey(AIProvider)
-    case invalidKey(AIProvider)
-    case rateLimited(String?)
+    case invalidKey(AIProvider, String?)
+    case rateLimited(AIProvider)
     case modelNotFound(String, String?)
     case badRequest(String)
     case provider(String?)
+    case unavailable(AIProvider, Int)
+    case tooLarge
     case server(Int, String?)
     case network(URLError)
     case blocked(String)
@@ -18,30 +20,38 @@ enum AIError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .missingKey(let p):
-            return "Falta la API Key de \(p.displayName). Añádela en Ajustes."
-        case .invalidKey(let p):
-            return "La API Key de \(p.displayName) no es válida o no tiene permisos (401/403). Revísala en Ajustes."
-        case .rateLimited(let detail):
-            return "Cuota o límite de peticiones excedido (429). Espera un momento e inténtalo de nuevo." + Self.suffix(detail)
+            return "Falta la clave de API de \(p.displayName). Añádela en Ajustes o usa «Configurar claves gratuitas»."
+        case .invalidKey(let p, let detail):
+            return "La clave de API de \(p.displayName) no es válida o no tiene permisos. Revísala en Ajustes." + Self.suffix(detail)
+        case .rateLimited(let p):
+            return "Has alcanzado el límite gratuito de peticiones por minuto de \(p.displayName). Espera unos segundos e inténtalo de nuevo, o cambia a \(p.alternate.displayName) desde el selector."
         case .modelNotFound(let model, let detail):
-            return "El modelo «\(model)» no existe, fue retirado o no está disponible con tu clave (404). Pulsa «Cargar modelos disponibles» en Ajustes y elige otro." + Self.suffix(detail)
+            return "El modelo «\(model)» no existe, fue retirado o no está disponible con tu clave. Pulsa «Cargar modelos disponibles» en Ajustes y elige otro." + Self.suffix(detail)
         case .badRequest(let detail):
-            return "Solicitud rechazada por el proveedor: \(detail)"
+            return "El proveedor rechazó la solicitud: \(detail)"
         case .provider(let detail):
             return "El proveedor devolvió un error." + Self.suffix(detail)
+        case .unavailable(let p, let code):
+            return "\(p.displayName) está saturado o no disponible en este momento (\(code)). Inténtalo de nuevo en unos minutos o cambia a \(p.alternate.displayName)."
+        case .tooLarge:
+            return "El mensaje o los archivos adjuntos son demasiado grandes para el proveedor. Prueba con archivos más pequeños."
         case .server(let code, let detail):
-            return "El servidor devolvió un error (\(code))." + Self.suffix(detail)
+            return "El servicio devolvió un error (\(code))." + Self.suffix(detail)
         case .network(let error):
             switch error.code {
-            case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed:
+            case .notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff, .callIsActive:
                 return "Sin conexión a Internet. Comprueba tu red e inténtalo de nuevo."
+            case .networkConnectionLost:
+                return "Se interrumpió la conexión mientras llegaba la respuesta. Inténtalo de nuevo."
             case .timedOut:
-                return "La petición tardó demasiado (timeout). Inténtalo de nuevo."
+                return "El proveedor tardó demasiado en responder. Inténtalo de nuevo."
+            case .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed:
+                return "No se pudo conectar con el servidor. Comprueba tu conexión e inténtalo de nuevo."
             default:
                 return "Error de red: \(error.localizedDescription)"
             }
         case .blocked(let reason):
-            return "El proveedor bloqueó la respuesta (\(reason))."
+            return "El proveedor bloqueó la respuesta por sus filtros de seguridad (\(reason)). Prueba a reformular tu mensaje."
         case .emptyResponse:
             return "El proveedor devolvió una respuesta vacía."
         case .invalidURL:
@@ -94,13 +104,14 @@ struct AIService: Sendable {
         )
         guard !turns.isEmpty else { throw AIError.emptyResponse }
 
-        let request = try Self.buildRequest(turns: turns, key: key, config: config, stream: false)
+        let request = try Self.buildRequest(turns: turns, key: key, config: config, stream: false, context: .empty)
         let data = try await perform(request, provider: config.provider, model: Self.geminiModelName(config.model))
         return try Self.extractReply(from: data, provider: config.provider)
     }
 
     /// Devuelve los fragmentos de texto según llegan (streaming).
-    func stream(history: [ChatMessage], config: AIConfig) -> AsyncThrowingStream<String, Error> {
+    /// `context` añade enlaces de YouTube y texto de páginas web al último mensaje (solo Orion).
+    func stream(history: [ChatMessage], config: AIConfig, context: MessageContext = .empty) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
@@ -114,7 +125,7 @@ struct AIService: Sendable {
                     )
                     guard !turns.isEmpty else { throw AIError.emptyResponse }
 
-                    let request = try Self.buildRequest(turns: turns, key: key, config: config, stream: true)
+                    let request = try Self.buildRequest(turns: turns, key: key, config: config, stream: true, context: context)
                     let format: StreamFormat = config.provider == .groq ? .openAI : .gemini
                     try await self.consume(request, format: format, config: config) { text in
                         _ = continuation.yield(text)
@@ -133,7 +144,7 @@ struct AIService: Sendable {
     func title(userText: String, hasImages: Bool, assistantText: String, config: AIConfig) async throws -> String {
         let cleanUser = userText.trimmed
         let userPart = cleanUser.isEmpty
-            ? (hasImages ? "(el usuario adjuntó una imagen sin texto)" : "")
+            ? (hasImages ? "(el usuario adjuntó un archivo o una imagen sin texto)" : "")
             : String(cleanUser.prefix(400))
         let replyPart = String(
             assistantText
@@ -175,20 +186,18 @@ struct AIService: Sendable {
 
     // MARK: Preparación del historial
 
-    /// Las imágenes se reenvían solo mientras la conversación siga sobre ellas: en el mensaje donde se
-    /// adjuntan y en las siguientes preguntas (`imageContextTurns` turnos). Después se sustituyen por una
-    /// nota de texto; el contexto queda guardado en la propia respuesta del asistente.
+    /// Las imágenes y los archivos se reenvían solo mientras la conversación siga sobre ellos: en el mensaje
+    /// donde se adjuntan y en las siguientes preguntas (`imageContextTurns` turnos). Después se sustituyen por
+    /// una nota de texto; el contexto queda guardado en la propia respuesta del asistente.
     private static let imageContextTurns = 4
 
     /// Quita errores y mensajes vacíos, recorta al límite, exige empezar por "user"
     /// y fusiona turnos consecutivos del mismo rol (Gemini lo requiere).
+    /// `allowImages` indica si el proveedor puede leer imágenes y PDF (Orion).
     private static func prepareTurns(_ history: [ChatMessage], limit: Int, allowImages: Bool) -> [ChatMessage] {
-        let cleaned: [ChatMessage] = history.compactMap { message in
-            if message.isError { return nil }
-            var copy = message
-            if !allowImages { copy.images = [] }
-            if copy.text.trimmed.isEmpty && copy.images.isEmpty { return nil }
-            return copy
+        let cleaned: [ChatMessage] = history.filter { message in
+            if message.isError { return false }
+            return !(message.text.trimmed.isEmpty && message.images.isEmpty && message.files.isEmpty)
         }
 
         var turns = Array(cleaned.suffix(max(1, limit)))
@@ -199,31 +208,75 @@ struct AIService: Sendable {
             if var last = merged.last, last.role == turn.role {
                 last.text = [last.text, turn.text].filter { !$0.isEmpty }.joined(separator: "\n\n")
                 last.images += turn.images
+                last.files += turn.files
                 merged[merged.count - 1] = last
             } else {
                 merged.append(turn)
             }
         }
-        return dropStaleImages(merged)
+        return resolveAttachments(merged, allowBinary: allowImages)
     }
 
-    private static func dropStaleImages(_ turns: [ChatMessage]) -> [ChatMessage] {
-        guard let lastImageIndex = turns.lastIndex(where: { !$0.images.isEmpty }) else { return turns }
-        let stillActive = turns.count - 1 - lastImageIndex <= imageContextTurns
+    /// Decide qué adjuntos viajan en esta petición:
+    /// - Texto/código: su contenido se incorpora al texto del mensaje (sirve con cualquier proveedor).
+    /// - PDF e imágenes: solo con Orion; con otro proveedor se sustituyen por una nota.
+    /// - Los adjuntos de mensajes antiguos se sustituyen por una nota para ahorrar tokens.
+    private static func resolveAttachments(_ turns: [ChatMessage], allowBinary: Bool) -> [ChatMessage] {
+        guard let lastIndex = turns.lastIndex(where: { !$0.images.isEmpty || !$0.files.isEmpty }) else { return turns }
+        let stillActive = turns.count - 1 - lastIndex <= imageContextTurns
 
         var result = turns
-        for index in result.indices where !result[index].images.isEmpty {
-            if stillActive && index == lastImageIndex { continue }
-            let note = "[Se adjuntó una imagen en este mensaje; no se reenvía para ahorrar tokens.]"
-            result[index].images = []
-            result[index].text = result[index].text.isEmpty ? note : result[index].text + "\n" + note
+        for index in result.indices {
+            let message = result[index]
+            guard !message.images.isEmpty || !message.files.isEmpty else { continue }
+            let keep = stillActive && index == lastIndex
+
+            var contentBlocks: [String] = []
+            var notes: [String] = []
+            var binaryFiles: [FileAttachment] = []
+            var images = message.images
+
+            if !images.isEmpty && !(keep && allowBinary) {
+                notes.append("[Se adjuntó una imagen en este mensaje; no se reenvía para ahorrar tokens.]")
+                images = []
+            }
+
+            for file in message.files {
+                switch file.kind {
+                case .text:
+                    if keep {
+                        contentBlocks.append(textBlock(for: file))
+                    } else {
+                        notes.append("[Se adjuntó el archivo «\(file.name)»; su contenido ya no se reenvía para ahorrar tokens.]")
+                    }
+                case .pdf:
+                    if keep && allowBinary {
+                        binaryFiles.append(file)
+                    } else {
+                        notes.append("[Se adjuntó el PDF «\(file.name)»; no se reenvía.]")
+                    }
+                }
+            }
+
+            var parts = contentBlocks
+            if !message.text.isEmpty { parts.append(message.text) }
+            parts.append(contentsOf: notes)
+
+            result[index].text = parts.joined(separator: "\n\n")
+            result[index].images = images
+            result[index].files = binaryFiles
         }
         return result
     }
 
+    private static func textBlock(for file: FileAttachment) -> String {
+        let name = file.name.replacingOccurrences(of: "\"", with: "'")
+        return "<archivo nombre=\"\(name)\">\n\(file.text ?? "")\n</archivo>"
+    }
+
     // MARK: Construcción de peticiones
 
-    private static func buildRequest(turns: [ChatMessage], key: String, config: AIConfig, stream: Bool) throws -> URLRequest {
+    private static func buildRequest(turns: [ChatMessage], key: String, config: AIConfig, stream: Bool, context: MessageContext) throws -> URLRequest {
         let system = config.systemPrompt.trimmed
 
         switch config.provider {
@@ -252,12 +305,31 @@ struct AIService: Sendable {
                 throw AIError.invalidURL
             }
 
-            let contents: [[String: Any]] = turns.map { turn in
+            let lastIndex = turns.count - 1
+            let contents: [[String: Any]] = turns.enumerated().map { index, turn in
+                // El contexto (YouTube / páginas web) acompaña solo a la última pregunta del usuario.
+                let isCurrentQuestion = index == lastIndex && turn.role == .user
                 var parts: [[String: Any]] = []
+
+                if isCurrentQuestion {
+                    for videoURL in context.youtubeURLs {
+                        parts.append(["file_data": ["file_uri": videoURL]])
+                    }
+                }
+                for file in turn.files where file.kind == .pdf {
+                    if let data = file.data {
+                        parts.append(["inline_data": ["mime_type": file.mimeType, "data": data.base64EncodedString()]])
+                    }
+                }
                 for image in turn.images {
                     parts.append(["inlineData": ["mimeType": "image/jpeg", "data": image.base64EncodedString()]])
                 }
-                if !turn.text.isEmpty { parts.append(["text": turn.text]) }
+
+                var text = turn.text
+                if isCurrentQuestion, let block = context.promptBlock {
+                    text = text.isEmpty ? block : block + "\n\n" + text
+                }
+                if !text.isEmpty { parts.append(["text": text]) }
                 return ["role": turn.role == .user ? "user" : "model", "parts": parts]
             }
             var body: [String: Any] = [
@@ -466,23 +538,49 @@ struct AIService: Sendable {
         return nil
     }
 
+    /// Extrae el mensaje del JSON de error (objeto o lista, como a veces responde Gemini en streaming)
+    /// y lo deja en una sola línea corta. Si el cuerpo no es JSON (HTML, texto), no se muestra crudo.
+    private static func errorDetail(from data: Data) -> String? {
+        guard !data.isEmpty, let object = try? JSONSerialization.jsonObject(with: data) else { return nil }
+
+        var dict: [String: Any]?
+        if let single = object as? [String: Any] {
+            dict = single
+        } else if let list = object as? [[String: Any]] {
+            dict = list.first
+        }
+        guard let dict else { return nil }
+
+        let raw = message(from: dict["error"]) ?? (dict["message"] as? String)
+        guard let raw else { return nil }
+
+        let singleLine = raw.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
+        guard !singleLine.isEmpty else { return nil }
+        return singleLine.count > 280 ? String(singleLine.prefix(280)) + "…" : singleLine
+    }
+
     private static func mapError(status: Int, data: Data, provider: AIProvider, model: String) -> AIError {
-        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        let detail = message(from: json?["error"])
+        let detail = errorDetail(from: data)
 
         switch status {
-        case 401, 403:
-            return .invalidKey(provider)
+        case 401:
+            return .invalidKey(provider, nil)
+        case 403:
+            return .invalidKey(provider, detail)
         case 429:
-            return .rateLimited(detail)
+            return .rateLimited(provider)
         case 404:
             return .modelNotFound(model, detail)
         case 400:
             // Gemini responde 400 (no 401) cuando la clave es inválida.
             if provider == .gemini, let detail, detail.lowercased().contains("api key") {
-                return .invalidKey(provider)
+                return .invalidKey(provider, nil)
             }
             return .badRequest(detail ?? "petición no válida")
+        case 413:
+            return .tooLarge
+        case 500...599:
+            return .unavailable(provider, status)
         default:
             return .server(status, detail)
         }
