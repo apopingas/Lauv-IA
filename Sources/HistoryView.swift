@@ -3,10 +3,11 @@ import SwiftData
 
 /// Lista de chats al estilo Gemini: solo títulos, agrupados por fecha, con búsqueda.
 /// Mantener pulsado un chat (o deslizar) permite renombrarlo, regenerar su título o eliminarlo.
+/// Se muestra dentro del panel lateral de ContentView; `onClose` lo cierra.
 struct HistoryView: View {
     @EnvironmentObject private var chat: ChatViewModel
     @EnvironmentObject private var settings: SettingsStore
-    @Environment(\.dismiss) private var dismiss
+    let onClose: () -> Void
     @Query(sort: \Conversation.updatedAt, order: .reverse) private var conversations: [Conversation]
 
     @State private var renaming: Conversation?
@@ -45,40 +46,66 @@ struct HistoryView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                LiquidBackground(calm: true).ignoresSafeArea()
-                list
+        VStack(spacing: 0) {
+            topBar
+            searchField
+            list
+        }
+        .alert(
+            "Renombrar chat",
+            isPresented: Binding(
+                get: { renaming != nil },
+                set: { if !$0 { renaming = nil } }
+            )
+        ) {
+            TextField("Título", text: $newTitle)
+            Button("Guardar") {
+                if let target = renaming { chat.rename(target, to: newTitle) }
+                renaming = nil
             }
-            .navigationTitle("Chats")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(.hidden, for: .navigationBar)
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Buscar chats")
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button {
-                        dismiss()
-                    } label: {
-                        Image(systemName: "xmark")
-                    }
-                    .accessibilityLabel("Cerrar")
-                }
+            Button("Cancelar", role: .cancel) { renaming = nil }
+        }
+    }
+
+    // MARK: Cabecera del panel
+
+    private var topBar: some View {
+        HStack {
+            Text("Chats")
+                .font(.title2.weight(.bold))
+            Spacer()
+            Button(action: onClose) {
+                Image(systemName: "xmark")
             }
-            .alert(
-                "Renombrar chat",
-                isPresented: Binding(
-                    get: { renaming != nil },
-                    set: { if !$0 { renaming = nil } }
-                )
-            ) {
-                TextField("Título", text: $newTitle)
-                Button("Guardar") {
-                    if let target = renaming { chat.rename(target, to: newTitle) }
-                    renaming = nil
+            .buttonStyle(GlassIconButtonStyle())
+            .accessibilityLabel("Cerrar")
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 10)
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+            TextField("Buscar chats", text: $query)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            if !query.isEmpty {
+                Button {
+                    query = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
                 }
-                Button("Cancelar", role: .cancel) { renaming = nil }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Borrar búsqueda")
             }
         }
+        .glassField()
+        .padding(.horizontal, 16)
+        .padding(.bottom, 4)
     }
 
     // MARK: Lista
@@ -88,7 +115,7 @@ struct HistoryView: View {
             Section {
                 Button {
                     chat.newConversation()
-                    dismiss()
+                    onClose()
                 } label: {
                     HStack(spacing: 16) {
                         Image(systemName: "square.and.pencil")
@@ -148,7 +175,7 @@ struct HistoryView: View {
         let isCurrent = conversation.id == chat.currentID
         return Button {
             chat.open(conversation)
-            dismiss()
+            onClose()
         } label: {
             Text(conversation.title)
                 .font(.body)
