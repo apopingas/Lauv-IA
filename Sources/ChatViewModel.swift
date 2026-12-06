@@ -7,12 +7,18 @@ final class ChatViewModel: ObservableObject {
     @Published var messages: [ChatMessage] = []
     @Published var input = ""
     @Published var pendingImages: [Data] = []
+    @Published var pendingFiles: [FileAttachment] = []
+    /// Aviso al fallar la carga de un archivo adjunto.
+    @Published var attachmentNotice: String?
+    /// Se activa cuando hay archivos o enlaces pero falta la clave de Orion (para ofrecer configurarla).
+    @Published var geminiKeyRequired = false
     @Published private(set) var isLoading = false
     /// Sube con cada fragmento recibido para que la vista haga scroll al final.
     @Published private(set) var scrollTick = 0
     @Published private(set) var currentID: UUID?
 
     static let maxAttachments = 4
+    static let maxFiles = 4
 
     private var context: ModelContext?
     private var conversation: Conversation?
@@ -42,6 +48,7 @@ final class ChatViewModel: ObservableObject {
         messages = target.messages
         input = ""
         pendingImages = []
+        pendingFiles = []
     }
 
     func newConversation() {
@@ -51,6 +58,7 @@ final class ChatViewModel: ObservableObject {
         messages = []
         input = ""
         pendingImages = []
+        pendingFiles = []
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 
@@ -84,16 +92,56 @@ final class ChatViewModel: ObservableObject {
         pendingImages.remove(at: index)
     }
 
+    /// Lee los archivos elegidos en el selector: PDF y texto/código quedan como chips; las imágenes, como miniaturas.
+    func addFiles(from urls: [URL]) async {
+        for url in urls {
+            do {
+                switch try await AttachmentLoader.load(url) {
+                case .image(let data):
+                    guard pendingImages.count < Self.maxAttachments else {
+                        throw AttachmentError.limit("Máximo \(Self.maxAttachments) imágenes por mensaje.")
+                    }
+                    pendingImages.append(data)
+                case .file(let file):
+                    guard pendingFiles.count < Self.maxFiles else {
+                        throw AttachmentError.limit("Máximo \(Self.maxFiles) archivos por mensaje.")
+                    }
+                    let total = pendingFiles.reduce(0) { $0 + $1.byteCount } + file.byteCount
+                    guard total <= AttachmentLoader.maxTotalFileBytes else {
+                        throw AttachmentError.limit("Los archivos adjuntos no pueden superar 12 MB en total.")
+                    }
+                    pendingFiles.append(file)
+                }
+            } catch {
+                attachmentNotice = error.localizedDescription
+            }
+        }
+    }
+
+    func removePendingFile(id: UUID) {
+        pendingFiles.removeAll { $0.id == id }
+    }
+
     // MARK: Envío
 
     func send(using settings: SettingsStore) {
         let text = input.trimmed
-        guard (!text.isEmpty || !pendingImages.isEmpty), !isLoading else { return }
-        let images = pendingImages
+        guard (!text.isEmpty || !pendingImages.isEmpty || !pendingFiles.isEmpty), !isLoading else { return }
+
+        let draft = ChatMessage(role: .user, text: text, images: pendingImages, files: pendingFiles)
+
+        // Archivos, imágenes y enlaces se procesan siempre con Orion: sin su clave no se envía
+        // (se conserva lo escrito y lo adjuntado) y se ofrece configurarla.
+        if RequestRouting.needsGemini(draft) && settings.geminiKey.trimmed.isEmpty {
+            geminiKeyRequired = true
+            return
+        }
+
         input = ""
         pendingImages = []
-        UIImpactFeedbackGenerator(style: .soft).impactOccurred()
-        messages.append(ChatMessage(role: .user, text: text, images: images))
+        pendingFiles = []
+        Haptics.sendMessage()
+        messages.append(draft)
         requestReply(settings: settings)
     }
 
@@ -103,6 +151,7 @@ final class ChatViewModel: ObservableObject {
         // Si quedó una respuesta parcial, se regenera desde el último mensaje del usuario.
         while messages.last?.role == .assistant { messages.removeLast() }
         guard messages.last?.role == .user else { return }
+        Haptics.sendMessage()
         requestReply(settings: settings)
     }
 
@@ -123,9 +172,17 @@ final class ChatViewModel: ObservableObject {
     private func requestReply(settings: SettingsStore) {
         save()   // guarda ya el mensaje del usuario por si la app se cierra durante la respuesta
 
-        let config = settings.makeConfig()
+        // Enrutamiento automático: archivos, imágenes y enlaces (web o YouTube) van siempre a Orion,
+        // aunque el proveedor elegido sea otro.
+        let selected = settings.makeConfig()
+        let lastUser = messages.last
+        let needsGemini = lastUser.map { RequestRouting.needsGemini($0) } ?? false
+        let config = needsGemini ? settings.makeConfig(for: .gemini) : selected
+        let routedProvider: String? = (needsGemini && selected.provider != .gemini) ? AIProvider.gemini.rawValue : nil
+        let links = needsGemini ? LinkParser.links(in: lastUser?.text ?? "") : []
+
         let history = messages
-        let placeholder = ChatMessage(role: .assistant, text: "")
+        let placeholder = ChatMessage(role: .assistant, text: "", routedProvider: routedProvider)
         let replyID = placeholder.id
         messages.append(placeholder)
 
@@ -135,8 +192,19 @@ final class ChatViewModel: ObservableObject {
 
         task = Task { [weak self] in
             do {
-                for try await delta in AIService.shared.stream(history: history, config: config) {
+                // Descarga previa de páginas web (los enlaces de YouTube se envían tal cual a Orion).
+                var context = MessageContext.empty
+                if !links.isEmpty {
+                    context = await WebContentLoader.load(links: links)
+                }
+
+                var receivedFirstChunk = false
+                for try await delta in AIService.shared.stream(history: history, config: config, context: context) {
                     guard let self, self.runID == myRun else { return }
+                    if !receivedFirstChunk {
+                        receivedFirstChunk = true
+                        Haptics.firstChunk()
+                    }
                     self.append(delta, to: replyID)
                 }
                 guard let self, self.runID == myRun else { return }
@@ -204,7 +272,7 @@ final class ChatViewModel: ObservableObject {
     private func requestTitle(for target: Conversation, user: ChatMessage, reply: ChatMessage?, config: AIConfig) {
         let targetID = target.id
         let userText = user.text
-        let hasImages = !user.images.isEmpty
+        let hasImages = !user.images.isEmpty || !user.files.isEmpty
         let replyText = reply?.text ?? ""
 
         Task { [weak self] in
@@ -250,7 +318,10 @@ final class ChatViewModel: ObservableObject {
     private static func makeTitle(from messages: [ChatMessage]) -> String {
         guard let first = messages.first(where: { $0.role == .user }) else { return "Nueva conversación" }
         let text = first.text.trimmed.replacingOccurrences(of: "\n", with: " ")
-        if text.isEmpty { return "Imagen" }
+        if text.isEmpty {
+            guard let fileName = first.files.first?.name else { return "Imagen" }
+            return fileName.count > 40 ? String(fileName.prefix(40)) + "…" : fileName
+        }
         return text.count > 40 ? String(text.prefix(40)) + "…" : text
     }
 
