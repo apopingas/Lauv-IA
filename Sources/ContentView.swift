@@ -155,11 +155,8 @@ struct ContentView: View {
                 Button {
                     settings.provider = provider
                 } label: {
-                    if settings.provider == provider {
-                        Label(provider.displayName, systemImage: "checkmark")
-                    } else {
-                        Label(provider.displayName, systemImage: provider.symbol)
-                    }
+                    Label(provider.displayName, systemImage: settings.provider == provider ? "checkmark" : provider.symbol)
+                    Text(provider.tagline)
                 }
             }
         } label: {
@@ -451,7 +448,7 @@ struct ContentView: View {
     private func presentSetupIfFirstLaunch() {
         let defaults = UserDefaults.standard
         guard !defaults.bool(forKey: "lauv.setupShown") else { return }
-        guard settings.groqKey.trimmed.isEmpty && settings.geminiKey.trimmed.isEmpty else { return }
+        guard AIProvider.allCases.allSatisfy({ settings.key(for: $0).trimmed.isEmpty }) else { return }
         defaults.set(true, forKey: "lauv.setupShown")
         showSetup = true
     }
