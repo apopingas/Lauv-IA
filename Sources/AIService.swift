@@ -6,6 +6,7 @@ enum AIError: LocalizedError {
     case missingKey(AIProvider)
     case invalidKey(AIProvider, String?)
     case rateLimited(AIProvider)
+    case noCredits(AIProvider)
     case modelNotFound(String, String?)
     case badRequest(String)
     case provider(String?)
@@ -24,7 +25,12 @@ enum AIError: LocalizedError {
         case .invalidKey(let p, let detail):
             return "La clave de API de \(p.displayName) no es válida o no tiene permisos. Revísala en Ajustes." + Self.suffix(detail)
         case .rateLimited(let p):
-            return "Has alcanzado el límite gratuito de peticiones por minuto de \(p.displayName). Espera unos segundos e inténtalo de nuevo, o cambia a \(p.alternate.displayName) desde el selector."
+            let limit = p == .claude
+                ? "límite de peticiones por minuto de tu cuenta de \(p.displayName)"
+                : "límite gratuito de peticiones por minuto de \(p.displayName)"
+            return "Has alcanzado el \(limit). Espera unos segundos e inténtalo de nuevo, o cambia a \(p.alternativesText) desde el selector."
+        case .noCredits(let p):
+            return "Tu cuenta de \(p.displayName) no tiene saldo suficiente. Añade créditos en la consola del proveedor (la API de \(p.displayName) es de pago) e inténtalo de nuevo, o cambia a \(p.alternativesText) desde el selector."
         case .modelNotFound(let model, let detail):
             return "El modelo «\(model)» no existe, fue retirado o no está disponible con tu clave. Pulsa «Cargar modelos disponibles» en Ajustes y elige otro." + Self.suffix(detail)
         case .badRequest(let detail):
@@ -32,7 +38,7 @@ enum AIError: LocalizedError {
         case .provider(let detail):
             return "El proveedor devolvió un error." + Self.suffix(detail)
         case .unavailable(let p, let code):
-            return "\(p.displayName) está saturado o no disponible en este momento (\(code)). Inténtalo de nuevo en unos minutos o cambia a \(p.alternate.displayName)."
+            return "\(p.displayName) está saturado o no disponible en este momento (\(code)). Inténtalo de nuevo en unos minutos o cambia a \(p.alternativesText)."
         case .tooLarge:
             return "El mensaje o los archivos adjuntos son demasiado grandes para el proveedor. Prueba con archivos más pequeños."
         case .server(let code, let detail):
@@ -70,6 +76,7 @@ enum AIError: LocalizedError {
 private enum StreamFormat {
     case openAI   // Groq: SSE compatible con OpenAI
     case gemini   // streamGenerateContent?alt=sse
+    case anthropic   // /v1/messages con stream: true (content_block_delta / text_delta)
 }
 
 struct AIService: Sendable {
@@ -77,6 +84,9 @@ struct AIService: Sendable {
 
     private let session: URLSession
     private static let temperature = 0.7
+    /// Claude exige `max_tokens`: tope amplio para el chat (con streaming) y mínimo para títulos.
+    private static let claudeChatMaxTokens = 16_000
+    private static let claudeTitleMaxTokens = 1_024
 
     init(session: URLSession) {
         self.session = session
@@ -126,7 +136,12 @@ struct AIService: Sendable {
                     guard !turns.isEmpty else { throw AIError.emptyResponse }
 
                     let request = try Self.buildRequest(turns: turns, key: key, config: config, stream: true, context: context)
-                    let format: StreamFormat = config.provider == .groq ? .openAI : .gemini
+                    let format: StreamFormat
+                    switch config.provider {
+                    case .groq: format = .openAI
+                    case .gemini: format = .gemini
+                    case .claude: format = .anthropic
+                    }
                     try await self.consume(request, format: format, config: config) { text in
                         _ = continuation.yield(text)
                     }
@@ -299,6 +314,25 @@ struct AIService: Sendable {
                 stream: stream
             )
 
+        case .claude:
+            // Texto solamente: los archivos y enlaces se enrutan a Orion antes de llegar aquí.
+            let messages: [[String: Any]] = turns.map { turn in
+                ["role": turn.role.rawValue, "content": turn.text]
+            }
+            var body: [String: Any] = [
+                "model": config.model,
+                "max_tokens": stream ? claudeChatMaxTokens : claudeTitleMaxTokens,
+                "messages": messages
+            ]
+            if !system.isEmpty { body["system"] = system }   // el prompt de sistema va en el campo raíz
+            if stream { body["stream"] = true }
+            return try makeRequest(
+                url: "https://api.anthropic.com/v1/messages",
+                headers: ["x-api-key": key, "anthropic-version": "2023-06-01"],
+                body: body,
+                stream: stream
+            )
+
         case .gemini:
             let name = geminiModelName(config.model)
             guard let encoded = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else {
@@ -379,6 +413,16 @@ struct AIService: Sendable {
             guard !text.isEmpty else { throw AIError.emptyResponse }
             return text
 
+        case .claude:
+            let blocks = (json["content"] as? [[String: Any]]) ?? []
+            var text = ""
+            for block in blocks where (block["type"] as? String) == "text" {
+                text += (block["text"] as? String) ?? ""
+            }
+            let clean = text.trimmed
+            guard !clean.isEmpty else { throw AIError.emptyResponse }
+            return clean
+
         case .gemini:
             if let feedback = json["promptFeedback"] as? [String: Any],
                let reason = feedback["blockReason"] as? String {
@@ -458,6 +502,16 @@ struct AIService: Sendable {
             else { return nil }
             return delta["content"] as? String
 
+        case .anthropic:
+            let type = json["type"] as? String
+            if type == "error" { throw AIError.provider(message(from: json["error"])) }
+            guard
+                type == "content_block_delta",
+                let delta = json["delta"] as? [String: Any],
+                (delta["type"] as? String) == "text_delta"
+            else { return nil }
+            return delta["text"] as? String
+
         case .gemini:
             if let error = json["error"] { throw AIError.provider(message(from: error)) }
             if let feedback = json["promptFeedback"] as? [String: Any],
@@ -496,6 +550,19 @@ struct AIService: Sendable {
                 .compactMap { $0["id"] as? String }
                 .filter { id in !excluded.contains { id.lowercased().contains($0) } }
                 .sorted()
+
+        case .claude:
+            guard let url = URL(string: "https://api.anthropic.com/v1/models?limit=100") else { throw AIError.invalidURL }
+            var request = URLRequest(url: url)
+            request.setValue(key, forHTTPHeaderField: "x-api-key")
+            request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+            let data = try await perform(request, provider: .claude, model: "")
+            let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            let items = (json?["data"] as? [[String: Any]]) ?? []
+            // La API devuelve primero los modelos más recientes: se conserva ese orden.
+            return items
+                .compactMap { $0["id"] as? String }
+                .filter { $0.hasPrefix("claude") }
 
         case .gemini:
             guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200") else {
@@ -576,7 +643,13 @@ struct AIService: Sendable {
             if provider == .gemini, let detail, detail.lowercased().contains("api key") {
                 return .invalidKey(provider, nil)
             }
+            // Anthropic responde 400 (no 402) cuando la cuenta no tiene créditos.
+            if let detail, detail.lowercased().contains("credit balance") {
+                return .noCredits(provider)
+            }
             return .badRequest(detail ?? "petición no válida")
+        case 402:
+            return .noCredits(provider)
         case 413:
             return .tooLarge
         case 500...599:
