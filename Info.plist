@@ -28,6 +28,8 @@
 	<string>17.0</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Lauv AI usa la cámara para que puedas adjuntar fotos a tus mensajes.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Lauv AI guarda en tu galería las imágenes que creas cuando pulsas «Guardar en Fotos».</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Lauv AI usa el micrófono para dictar mensajes y, más adelante, para conversar por voz.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
