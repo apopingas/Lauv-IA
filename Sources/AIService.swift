@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 // MARK: - Errores
 
@@ -163,9 +164,66 @@ struct AIService: Sendable {
         }
     }
 
+    /// Crea una imagen según el plan:
+    /// - `free`: Pollinations AI (sin clave).
+    /// - `pro` / `ultra`: Gemini con la clave guardada; si falla por cuota, clave, modelo o red,
+    ///   se usa Pollinations AI automáticamente.
+    func generateImage(prompt: String, references: [Data], apiKey: String, model: String, plan: String) async throws -> GeneratedImageResult {
+        let isPaid = plan == "pro" || plan == "ultra"
+        if isPaid, !apiKey.trimmed.isEmpty {
+            do {
+                return try await generateGeminiImage(prompt: prompt, references: references, apiKey: apiKey, model: model)
+            } catch let error as AIError {
+                guard Self.shouldFallBackToPollinations(error) else { throw error }
+            }
+        }
+        return try await generatePollinationsImage(prompt: prompt, ignoredReferences: !references.isEmpty)
+    }
+
+    /// Errores de Gemini tras los cuales tiene sentido probar con Pollinations. Los bloqueos de seguridad
+    /// y las respuestas sin imagen no se reintentan: se muestran tal cual.
+    private static func shouldFallBackToPollinations(_ error: AIError) -> Bool {
+        switch error {
+        case .rateLimited, .noCredits, .invalidKey, .modelNotFound, .badRequest, .network,
+             .server, .unavailable, .missingKey, .provider:
+            return true
+        case .blocked, .emptyResponse, .noImage, .tooLarge, .invalidURL:
+            return false
+        }
+    }
+
+    /// Pollinations AI: descarga directa de una imagen 1024×1024 a partir del texto (sin API Key).
+    private func generatePollinationsImage(prompt: String, ignoredReferences: Bool) async throws -> GeneratedImageResult {
+        var allowed = CharacterSet.urlPathAllowed
+        allowed.remove(charactersIn: "/")   // una "/" dentro del texto no debe partir la ruta
+        let clean = String(prompt.trimmed.prefix(800))
+        let encodedPrompt = clean.addingPercentEncoding(withAllowedCharacters: allowed) ?? clean
+
+        guard let url = URL(string: "https://image.pollinations.ai/prompt/\(encodedPrompt)?width=1024&height=1024&nologo=true") else {
+            throw AIError.invalidURL
+        }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 120   // generar la imagen puede tardar más que una descarga normal
+
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse else { throw AIError.noImage }
+            guard http.statusCode == 200 else { throw AIError.server(http.statusCode, nil) }
+            guard UIImage(data: data) != nil else { throw AIError.noImage }
+
+            let note = ignoredReferences
+                ? "El plan gratis crea la imagen solo a partir de tu descripción (no usa imágenes de referencia)."
+                : ""
+            return GeneratedImageResult(images: [data], text: note)
+        } catch let error as URLError {
+            if error.code == .cancelled { throw CancellationError() }
+            throw AIError.network(error)
+        }
+    }
+
     /// Crea una imagen con el modelo de imágenes de Orion (`generateContent`, sin streaming).
     /// Las imágenes de referencia, si las hay, permiten editar o inspirarse en ellas.
-    func generateImage(prompt: String, references: [Data], apiKey: String, model: String) async throws -> GeneratedImageResult {
+    func generateGeminiImage(prompt: String, references: [Data], apiKey: String, model: String) async throws -> GeneratedImageResult {
         let key = apiKey.trimmed
         guard !key.isEmpty else { throw AIError.missingKey(.gemini) }
 
