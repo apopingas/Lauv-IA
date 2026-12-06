@@ -180,8 +180,9 @@ final class ChatViewModel: ObservableObject {
             attachmentNotice = "En el modo «Crear imagen» solo se pueden usar imágenes de referencia, no documentos."
             return
         }
-        // Sin clave de Orion no se envía (se conserva lo escrito) y se ofrece configurarla.
-        guard !settings.geminiKey.trimmed.isEmpty else {
+        // Plan gratis: las imágenes se crean con Pollinations AI y no necesitan clave.
+        // Pro / Ultra: sin clave de Orion no se envía (se conserva lo escrito) y se ofrece configurarla.
+        guard SubscriptionPlan.current == .free || !settings.geminiKey.trimmed.isEmpty else {
             geminiKeyRequired = true
             return
         }
@@ -200,7 +201,8 @@ final class ChatViewModel: ObservableObject {
 
         let config = settings.makeConfig(for: .gemini)
         let model = settings.resolvedImageModel
-        let routed: String? = settings.provider == .gemini ? nil : AIProvider.gemini.rawValue
+        let plan = SubscriptionPlan.current
+        let routed: String? = (plan == .free || settings.provider == .gemini) ? nil : AIProvider.gemini.rawValue
         let prompt = userMessage.text
         let references = userMessage.images
 
@@ -219,7 +221,8 @@ final class ChatViewModel: ObservableObject {
                     prompt: prompt,
                     references: references,
                     apiKey: config.apiKey,
-                    model: model
+                    model: model,
+                    plan: plan.rawValue
                 )
                 guard let self, self.runID == myRun else { return }
                 self.finishImage(replyID: replyID, result: result, error: nil, routed: routed, config: config)
