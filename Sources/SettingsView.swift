@@ -7,6 +7,8 @@ struct SettingsView: View {
     @State private var modelsStatus: [AIProvider: String] = [:]
     @State private var loadingProvider: AIProvider?
     @State private var showWizard = false
+    @State private var showPaywall = false
+    @AppStorage("userSubscriptionPlan") private var subscriptionPlan: String = "free"
 
     /// Campo con el foco del teclado. Un único origen de verdad evita que el teclado se cierre al escribir o pegar.
     private enum Field: Hashable {
@@ -31,6 +33,30 @@ struct SettingsView: View {
                                 }
                             }
                             .pickerStyle(.segmented)
+                        }
+
+                        GlassCard(title: "Tu plan", icon: "crown.fill") {
+                            let plan = SubscriptionPlan(rawValue: subscriptionPlan) ?? .free
+                            HStack(alignment: .center, spacing: 12) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Plan \(plan.title)")
+                                        .font(.headline)
+                                    Text(plan.price)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer(minLength: 0)
+                                Button {
+                                    showPaywall = true
+                                } label: {
+                                    Text("Ver planes")
+                                        .font(.subheadline.weight(.semibold))
+                                        .padding(.horizontal, 16)
+                                        .padding(.vertical, 9)
+                                        .glass(in: Capsule(), material: .regularMaterial, tint: .indigo)
+                                }
+                                .buttonStyle(.plain)
+                            }
                         }
 
                         GlassCard(title: "Claves gratuitas", icon: "wand.and.stars") {
@@ -98,6 +124,9 @@ struct SettingsView: View {
             .sheet(isPresented: $showWizard) {
                 KeySetupWizard()
                     .environmentObject(settings)
+            }
+            .sheet(isPresented: $showPaywall) {
+                PaywallView()
             }
             .navigationTitle("Ajustes")
             .navigationBarTitleDisplayMode(.inline)
