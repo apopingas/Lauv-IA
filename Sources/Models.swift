@@ -18,6 +18,11 @@ enum AIProvider: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    /// El otro proveedor (para sugerir un cambio cuando uno falla).
+    var alternate: AIProvider {
+        self == .groq ? .gemini : .groq
+    }
+
     var displayName: String {
         switch self {
         case .groq: return "Groq"
@@ -84,15 +89,28 @@ struct ChatMessage: Identifiable, Equatable, Sendable, Codable {
     var isError = false
     /// Imágenes adjuntas (JPEG ya reducido).
     var images: [Data] = []
+    /// Archivos adjuntos (PDF o texto/código).
+    var files: [FileAttachment] = []
+    /// Proveedor que procesó esta respuesta cuando la app la enrutó automáticamente (rawValue de AIProvider).
+    var routedProvider: String?
 
-    init(role: ChatRole, text: String, isError: Bool = false, images: [Data] = []) {
+    init(
+        role: ChatRole,
+        text: String,
+        isError: Bool = false,
+        images: [Data] = [],
+        files: [FileAttachment] = [],
+        routedProvider: String? = nil
+    ) {
         self.role = role
         self.text = text
         self.isError = isError
         self.images = images
+        self.files = files
+        self.routedProvider = routedProvider
     }
 
-    enum CodingKeys: String, CodingKey { case id, role, text, isError, images }
+    enum CodingKeys: String, CodingKey { case id, role, text, isError, images, files, routedProvider }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -101,6 +119,8 @@ struct ChatMessage: Identifiable, Equatable, Sendable, Codable {
         text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
         isError = try c.decodeIfPresent(Bool.self, forKey: .isError) ?? false
         images = try c.decodeIfPresent([Data].self, forKey: .images) ?? []
+        files = try c.decodeIfPresent([FileAttachment].self, forKey: .files) ?? []
+        routedProvider = try c.decodeIfPresent(String.self, forKey: .routedProvider)
     }
 }
 
@@ -174,8 +194,19 @@ enum KeychainStore {
 // MARK: - Ajustes persistentes
 
 final class SettingsStore: ObservableObject {
-    static let defaultSystemPrompt =
-        "Tu nombre es Lauv AI. Eres un asistente personal útil, claro y conciso. Si te preguntan quién eres, responde que eres Lauv AI. Responde siempre en el idioma del usuario. Escribe en Markdown simple: títulos con #, listas con - y tablas con | cuando ayuden; nunca uses etiquetas HTML como <br>. Si te piden un archivo PDF o Word, créalo de verdad: escribe una frase corta, luego una línea con [[PDF: nombre del archivo]] (o [[WORD: nombre del archivo]]), después el documento completo en Markdown y al final una línea con [[FIN]]. La app convierte ese contenido en el archivo real y se lo muestra al usuario; nunca digas que no puedes crear archivos. No uses [[ ]] para nada más."
+    /// Presentación e idioma (parte común del prompt por defecto).
+    static let identityPrompt =
+        "Tu nombre es Lauv AI. Eres un asistente personal útil, claro y conciso. Si te preguntan quién eres, responde que eres Lauv AI. Responde siempre en el idioma del usuario."
+
+    /// Reglas de formato y de creación de archivos PDF/Word que usa la app (no tocar sin revisar Export/DocumentFiles).
+    static let formatRules =
+        "Escribe en Markdown simple: títulos con #, listas con - y tablas con | cuando ayuden; nunca uses etiquetas HTML como <br>. Si te piden un archivo PDF o Word, créalo de verdad: escribe una frase corta, luego una línea con [[PDF: nombre del archivo]] (o [[WORD: nombre del archivo]]), después el documento completo en Markdown y al final una línea con [[FIN]]. La app convierte ese contenido en el archivo real y se lo muestra al usuario; nunca digas que no puedes crear archivos. No uses [[ ]] para nada más."
+
+    /// Introducción corta que usan las personalidades distintas de «Asistente».
+    static let personaIntro =
+        "Tu nombre es Lauv AI. Si te preguntan quién eres, responde que eres Lauv AI. Responde siempre en el idioma del usuario."
+
+    static let defaultSystemPrompt = identityPrompt + " " + formatRules
 
     /// Prompt por defecto de la versión anterior; si es el que está guardado, se actualiza al nuevo.
     private static let previousDefaultPrompts = [
@@ -204,6 +235,9 @@ final class SettingsStore: ObservableObject {
     @Published var historyLimit: Int {
         didSet { UserDefaults.standard.set(historyLimit, forKey: "lauv.historyLimit") }
     }
+    @Published var personality: Personality {
+        didSet { UserDefaults.standard.set(personality.rawValue, forKey: "lauv.personality") }
+    }
 
     init() {
         let d = UserDefaults.standard
@@ -220,6 +254,7 @@ final class SettingsStore: ObservableObject {
         let savedPrompt = d.string(forKey: "lauv.systemPrompt") ?? SettingsStore.defaultSystemPrompt
         systemPrompt = SettingsStore.previousDefaultPrompts.contains(savedPrompt) ? SettingsStore.defaultSystemPrompt : savedPrompt
         historyLimit = (d.object(forKey: "lauv.historyLimit") as? Int) ?? 20
+        personality = Personality(rawValue: d.string(forKey: "lauv.personality") ?? "") ?? .assistant
 
         // Limpieza de la versión anterior (OpenRouter / otros motores): borra claves y ajustes que ya no se usan.
         for account in ["openrouter", "chatgpt", "claude"] {
@@ -230,7 +265,28 @@ final class SettingsStore: ObservableObject {
         }
     }
 
+    /// Prompt de sistema efectivo según la personalidad activa.
+    var effectiveSystemPrompt: String {
+        personality.systemPrompt(base: systemPrompt)
+    }
+
+    func key(for provider: AIProvider) -> String {
+        provider == .groq ? groqKey : geminiKey
+    }
+
+    func setKey(_ value: String, for provider: AIProvider) {
+        switch provider {
+        case .groq: groqKey = value
+        case .gemini: geminiKey = value
+        }
+    }
+
     func makeConfig() -> AIConfig {
+        makeConfig(for: provider)
+    }
+
+    /// Configuración para un proveedor concreto (el enrutamiento automático fuerza Orion).
+    func makeConfig(for provider: AIProvider) -> AIConfig {
         let key: String
         let model: String
         switch provider {
@@ -246,7 +302,7 @@ final class SettingsStore: ObservableObject {
             provider: provider,
             apiKey: key,
             model: cleanModel.isEmpty ? provider.defaultModel : cleanModel,
-            systemPrompt: systemPrompt,
+            systemPrompt: effectiveSystemPrompt,
             historyLimit: historyLimit
         )
     }
