@@ -8,6 +8,15 @@ struct SettingsView: View {
     @State private var loadingProvider: AIProvider?
     @State private var showWizard = false
 
+    /// Campo con el foco del teclado. Un único origen de verdad evita que el teclado se cierre al escribir o pegar.
+    private enum Field: Hashable {
+        case key(AIProvider)
+        case model(AIProvider)
+        case prompt
+    }
+
+    @FocusState private var focusedField: Field?
+
     var body: some View {
         NavigationStack {
             ZStack {
@@ -42,9 +51,11 @@ struct SettingsView: View {
 
                         providerCard(.groq)
                         providerCard(.gemini)
+                        providerCard(.claude)
 
                         GlassCard(title: "Personalidad (System Prompt)", icon: "person.text.rectangle") {
                             TextEditor(text: $settings.systemPrompt)
+                                .focused($focusedField, equals: .prompt)
                                 .scrollContentBackground(.hidden)
                                 .frame(minHeight: 120)
                                 .glassField()
@@ -97,36 +108,58 @@ struct SettingsView: View {
                 }
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
-                    Button("Cerrar teclado") { hideKeyboard() }
+                    Button("Cerrar teclado") { focusedField = nil }
                 }
             }
         }
     }
 
     private func keyBinding(_ provider: AIProvider) -> Binding<String> {
-        provider == .groq ? $settings.groqKey : $settings.geminiKey
+        switch provider {
+        case .groq: return $settings.groqKey
+        case .gemini: return $settings.geminiKey
+        case .claude: return $settings.claudeKey
+        }
     }
 
     private func modelBinding(_ provider: AIProvider) -> Binding<String> {
-        provider == .groq ? $settings.groqModel : $settings.geminiModel
+        switch provider {
+        case .groq: return $settings.groqModel
+        case .gemini: return $settings.geminiModel
+        case .claude: return $settings.claudeModel
+        }
     }
 
     private func providerCard(_ provider: AIProvider) -> some View {
         let title = provider.displayName + (settings.provider == provider ? " · activo" : "")
         return GlassCard(title: title, icon: "key.fill") {
             SecureField("API Key de \(provider.displayName)", text: keyBinding(provider))
+                .focused($focusedField, equals: .key(provider))
+                .submitLabel(.done)
+                .onSubmit { focusedField = nil }
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .glassField()
 
             HStack(spacing: 8) {
                 TextField("Modelo", text: modelBinding(provider))
+                    .focused($focusedField, equals: .model(provider))
+                    .submitLabel(.done)
+                    .onSubmit { focusedField = nil }
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .glassField()
                 Menu {
                     ForEach(availableModels[provider] ?? provider.suggestedModels, id: \.self) { model in
-                        Button(model) { modelBinding(provider).wrappedValue = model }
+                        Button {
+                            modelBinding(provider).wrappedValue = model
+                        } label: {
+                            if modelBinding(provider).wrappedValue == model {
+                                Label(provider.modelLabel(model), systemImage: "checkmark")
+                            } else {
+                                Text(provider.modelLabel(model))
+                            }
+                        }
                     }
                 } label: {
                     Image(systemName: "list.bullet")
@@ -145,6 +178,12 @@ struct SettingsView: View {
             }
             .disabled(loadingProvider != nil)
 
+            if provider == .claude {
+                Text("Modelo activo: \(provider.modelLabel(modelBinding(provider).wrappedValue))")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+            }
+
             if let status = modelsStatus[provider] {
                 Text(status)
                     .font(.caption)
@@ -156,7 +195,7 @@ struct SettingsView: View {
                 .foregroundStyle(.secondary)
 
             if !provider.supportsImages {
-                Text("Este proveedor solo trabaja con texto. Para adjuntar imágenes usa \(AIProvider.gemini.displayName).")
+                Text("Este proveedor trabaja con texto. Los archivos, imágenes y enlaces se envían automáticamente a \(AIProvider.gemini.displayName).")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
