@@ -169,6 +169,66 @@ final class ChatViewModel: ObservableObject {
         }
     }
 
+    /// Edita un mensaje del usuario, descarta los turnos posteriores y vuelve a pedir respuesta.
+    func editMessage(_ message: ChatMessage, newText: String, using settings: SettingsStore) {
+        let clean = newText.trimmed
+        guard !clean.isEmpty, !isLoading,
+              let index = messages.firstIndex(where: { $0.id == message.id && $0.role == .user })
+        else { return }
+
+        SpeechPlayer.shared.stop()
+        messages[index].text = clean
+        if index + 1 < messages.count {
+            messages.removeSubrange((index + 1)...)
+        }
+        Haptics.sendMessage()
+        if messages[index].imageRequest {
+            requestImage(settings: settings)
+        } else {
+            requestReply(settings: settings)
+        }
+    }
+
+    /// Regenera la respuesta a partir de cualquier mensaje del asistente.
+    func regenerate(from message: ChatMessage, using settings: SettingsStore) {
+        guard !isLoading,
+              let index = messages.firstIndex(where: { $0.id == message.id && $0.role == .assistant })
+        else { return }
+
+        SpeechPlayer.shared.stop()
+        messages.removeSubrange(index...)
+        while messages.last?.role == .assistant { messages.removeLast() }
+        guard let last = messages.last, last.role == .user else { return }
+        Haptics.sendMessage()
+        if last.imageRequest {
+            requestImage(settings: settings)
+        } else {
+            requestReply(settings: settings)
+        }
+    }
+
+    /// Guarda una conversación de voz de Orión Live como un chat en el historial de SwiftData.
+    func saveLiveConversation(_ liveMessages: [ChatMessage], using settings: SettingsStore) {
+        guard let context else { return }
+        let stored = liveMessages.filter { !$0.text.trimmed.isEmpty }
+        guard !stored.isEmpty else { return }
+
+        let target = Conversation(title: "Voz · " + Self.makeTitle(from: stored))
+        target.messages = stored
+        target.preview = Self.makePreview(from: stored)
+        target.updatedAt = Date()
+        context.insert(target)
+        try? context.save()
+
+        if let user = stored.first(where: { $0.role == .user }) {
+            let reply = stored.first(where: { $0.role == .assistant })
+            let config = settings.makeConfig(for: .gemini)
+            if !config.apiKey.trimmed.isEmpty {
+                requestTitle(for: target, user: user, reply: reply, config: config)
+            }
+        }
+    }
+
     // MARK: Crear imagen
 
     private func sendImageRequest(text: String, using settings: SettingsStore) {
@@ -180,9 +240,7 @@ final class ChatViewModel: ObservableObject {
             attachmentNotice = "En el modo «Crear imagen» solo se pueden usar imágenes de referencia, no documentos."
             return
         }
-        // Plan gratis: las imágenes se crean con Pollinations AI y no necesitan clave.
-        // Pro / Ultra: sin clave de Orion no se envía (se conserva lo escrito) y se ofrece configurarla.
-        guard SubscriptionPlan.current == .free || !settings.geminiKey.trimmed.isEmpty else {
+        if settings.useGeminiForImages && settings.geminiKey.trimmed.isEmpty {
             geminiKeyRequired = true
             return
         }
@@ -201,8 +259,8 @@ final class ChatViewModel: ObservableObject {
 
         let config = settings.makeConfig(for: .gemini)
         let model = settings.resolvedImageModel
-        let plan = SubscriptionPlan.current
-        let routed: String? = (plan == .free || settings.provider == .gemini) ? nil : AIProvider.gemini.rawValue
+        let preferGemini = settings.useGeminiForImages
+        let routed: String? = (!preferGemini || settings.provider == .gemini) ? nil : AIProvider.gemini.rawValue
         let prompt = userMessage.text
         let references = userMessage.images
 
@@ -222,7 +280,7 @@ final class ChatViewModel: ObservableObject {
                     references: references,
                     apiKey: config.apiKey,
                     model: model,
-                    plan: plan.rawValue
+                    preferGemini: preferGemini
                 )
                 guard let self, self.runID == myRun else { return }
                 self.finishImage(replyID: replyID, result: result, error: nil, routed: routed, config: config)

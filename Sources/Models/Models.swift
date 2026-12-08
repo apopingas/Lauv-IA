@@ -9,17 +9,16 @@ extension String {
 
 // MARK: - Proveedor
 //
-// Tres proveedores, cada uno con la API key que pone el usuario.
+// Dos proveedores gratuitos con la API key que pone el usuario: Groq y Orion (Gemini).
 // `displayName` es el nombre visible en la interfaz (alias). Para cambiarlo, edita solo aquí.
 
 enum AIProvider: String, CaseIterable, Identifiable {
     case groq
     case gemini
-    case claude
 
     var id: String { rawValue }
 
-    /// Los otros proveedores, para sugerir un cambio cuando uno falla (p. ej. «Groq o Claude»).
+    /// El otro proveedor, para sugerir un cambio cuando uno falla (p. ej. «Groq» u «Orion»).
     var alternativesText: String {
         AIProvider.allCases.filter { $0 != self }.map { $0.displayName }.joined(separator: " o ")
     }
@@ -28,7 +27,6 @@ enum AIProvider: String, CaseIterable, Identifiable {
         switch self {
         case .groq: return "Groq"
         case .gemini: return "Orion"
-        case .claude: return "Claude"
         }
     }
 
@@ -36,8 +34,7 @@ enum AIProvider: String, CaseIterable, Identifiable {
     var tagline: String {
         switch self {
         case .groq: return "Respuestas ultrarrápidas"
-        case .gemini: return "Archivos, enlaces e imágenes"
-        case .claude: return "Razonamiento avanzado y redacción"
+        case .gemini: return "Archivos, enlaces, búsqueda web e imágenes"
         }
     }
 
@@ -45,12 +42,11 @@ enum AIProvider: String, CaseIterable, Identifiable {
         switch self {
         case .groq: return "bolt.fill"
         case .gemini: return "sparkles"
-        case .claude: return "brain.head.profile"
         }
     }
 
     /// Solo Orion recibe imágenes y archivos (el enrutamiento automático los envía allí);
-    /// Groq y Claude trabajan con texto.
+    /// Groq trabaja con texto.
     var supportsImages: Bool {
         self == .gemini
     }
@@ -59,7 +55,6 @@ enum AIProvider: String, CaseIterable, Identifiable {
         switch self {
         case .groq: return "openai/gpt-oss-120b"
         case .gemini: return "gemini-3.5-flash-lite"
-        case .claude: return "claude-sonnet-4-6"
         }
     }
 
@@ -67,25 +62,12 @@ enum AIProvider: String, CaseIterable, Identifiable {
         switch self {
         case .groq: return ["openai/gpt-oss-120b", "openai/gpt-oss-20b"]
         case .gemini: return ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash"]
-        case .claude:
-            return [
-                "claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-5-20251001",
-                "claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"
-            ]
         }
     }
 
-    /// Nombre legible de un modelo. En Claude convierte `claude-sonnet-4-6` en «Claude Sonnet 4.6»;
-    /// en el resto (y si no reconoce el formato) devuelve el identificador tal cual.
+    /// Nombre legible de un modelo.
     func modelLabel(_ id: String) -> String {
-        guard self == .claude, id.hasPrefix("claude-") else { return id }
-        let tokens = id.dropFirst("claude-".count).split(separator: "-").map { String($0) }
-        guard let family = tokens.first, family.first?.isLetter == true else { return id }
-        let version = tokens.dropFirst()
-            .filter { $0.count <= 2 && $0.allSatisfy { $0.isNumber } }
-            .joined(separator: ".")
-        let name = family.prefix(1).uppercased() + family.dropFirst()
-        return version.isEmpty ? "Claude \(name)" : "Claude \(name) \(version)"
+        id
     }
 
     /// Modelos retirados o limitados por los proveedores; si hay uno guardado se sustituye por el predeterminado.
@@ -100,7 +82,6 @@ enum AIProvider: String, CaseIterable, Identifiable {
         switch self {
         case .groq: return "Consigue tu clave en console.groq.com/keys"
         case .gemini: return "Consigue tu clave en aistudio.google.com/apikey"
-        case .claude: return "Consigue tu clave (sk-ant-…) en console.anthropic.com/settings/keys. La API de Claude es de pago: necesitas créditos en tu cuenta."
         }
     }
 
@@ -181,6 +162,7 @@ struct AIConfig: Sendable {
     let model: String
     let systemPrompt: String
     let historyLimit: Int
+    var webSearchEnabled: Bool = false
 }
 
 // MARK: - Keychain
@@ -276,20 +258,26 @@ final class SettingsStore: ObservableObject {
     @Published var geminiKey: String {
         didSet { KeychainStore.set(geminiKey, for: AIProvider.gemini.keyAccount) }
     }
-    @Published var claudeKey: String {
-        didSet { KeychainStore.set(claudeKey, for: AIProvider.claude.keyAccount) }
-    }
     @Published var groqModel: String {
         didSet { UserDefaults.standard.set(groqModel, forKey: "lauv.groqModel") }
     }
     @Published var geminiModel: String {
         didSet { UserDefaults.standard.set(geminiModel, forKey: "lauv.geminiModel") }
     }
-    @Published var claudeModel: String {
-        didSet { UserDefaults.standard.set(claudeModel, forKey: "lauv.claudeModel") }
-    }
     @Published var systemPrompt: String {
         didSet { UserDefaults.standard.set(systemPrompt, forKey: "lauv.systemPrompt") }
+    }
+    /// Memoria personal («Sobre mí») que se inyecta en todas las personalidades y en Orión Live.
+    @Published var personalMemory: String {
+        didSet { UserDefaults.standard.set(personalMemory, forKey: "lauv.personalMemory") }
+    }
+    /// Activa Google Search Grounding nativo en las peticiones a Orion (Gemini).
+    @Published var webSearchEnabled: Bool {
+        didSet { UserDefaults.standard.set(webSearchEnabled, forKey: "lauv.webSearchEnabled") }
+    }
+    /// Si está activado, intenta crear imágenes primero con Gemini (con respaldo a Pollinations AI).
+    @Published var useGeminiForImages: Bool {
+        didSet { UserDefaults.standard.set(useGeminiForImages, forKey: "lauv.useGeminiForImages") }
     }
     @Published var historyLimit: Int {
         didSet { UserDefaults.standard.set(historyLimit, forKey: "lauv.historyLimit") }
@@ -306,7 +294,6 @@ final class SettingsStore: ObservableObject {
         provider = AIProvider(rawValue: d.string(forKey: "lauv.provider") ?? "") ?? .groq
         groqKey = KeychainStore.get(AIProvider.groq.keyAccount)
         geminiKey = KeychainStore.get(AIProvider.gemini.keyAccount)
-        claudeKey = KeychainStore.get(AIProvider.claude.keyAccount)
 
         func stored(_ key: String, _ provider: AIProvider) -> String {
             guard let value = d.string(forKey: key) else { return provider.defaultModel }
@@ -314,18 +301,20 @@ final class SettingsStore: ObservableObject {
         }
         groqModel = stored("lauv.groqModel", .groq)
         geminiModel = stored("lauv.geminiModel", .gemini)
-        claudeModel = stored("lauv.claudeModel", .claude)
         let savedPrompt = d.string(forKey: "lauv.systemPrompt") ?? SettingsStore.defaultSystemPrompt
         systemPrompt = SettingsStore.previousDefaultPrompts.contains(savedPrompt) ? SettingsStore.defaultSystemPrompt : savedPrompt
+        personalMemory = d.string(forKey: "lauv.personalMemory") ?? ""
+        webSearchEnabled = d.object(forKey: "lauv.webSearchEnabled") as? Bool ?? true
+        useGeminiForImages = d.object(forKey: "lauv.useGeminiForImages") as? Bool ?? false
         historyLimit = (d.object(forKey: "lauv.historyLimit") as? Int) ?? 20
         imageModel = d.string(forKey: "lauv.imageModel") ?? SettingsStore.defaultImageModel
         personality = Personality(rawValue: d.string(forKey: "lauv.personality") ?? "") ?? .assistant
 
-        // Limpieza de la versión anterior (OpenRouter / otros motores): borra claves y ajustes que ya no se usan.
-        for account in ["openrouter", "chatgpt"] {
+        // Limpieza de versiones anteriores (OpenRouter, ChatGPT, Claude, Paywall).
+        for account in ["openrouter", "chatgpt", "claude"] {
             KeychainStore.set("", for: account)
         }
-        for key in ["lauv.family", "lauv.mode", "lauv.modelOverrides", "lauv.maxTokens"] {
+        for key in ["lauv.family", "lauv.mode", "lauv.modelOverrides", "lauv.maxTokens", "lauv.claudeModel", "userSubscriptionPlan"] {
             d.removeObject(forKey: key)
         }
     }
@@ -336,16 +325,18 @@ final class SettingsStore: ObservableObject {
         return custom.isEmpty ? Self.defaultImageModel : custom
     }
 
-    /// Prompt de sistema efectivo según la personalidad activa.
+    /// Prompt de sistema efectivo según la personalidad activa y la memoria personal («Sobre mí»).
     var effectiveSystemPrompt: String {
-        personality.systemPrompt(base: systemPrompt)
+        let base = personality.systemPrompt(base: systemPrompt)
+        let memory = personalMemory.trimmed
+        guard !memory.isEmpty else { return base }
+        return base + "\n\nInformación personal del usuario (tenla en cuenta para personalizar tus respuestas sin repetirla innecesariamente):\n" + memory
     }
 
     func key(for provider: AIProvider) -> String {
         switch provider {
         case .groq: return groqKey
         case .gemini: return geminiKey
-        case .claude: return claudeKey
         }
     }
 
@@ -353,7 +344,6 @@ final class SettingsStore: ObservableObject {
         switch provider {
         case .groq: groqKey = value
         case .gemini: geminiKey = value
-        case .claude: claudeKey = value
         }
     }
 
@@ -361,7 +351,6 @@ final class SettingsStore: ObservableObject {
         switch provider {
         case .groq: return groqModel
         case .gemini: return geminiModel
-        case .claude: return claudeModel
         }
     }
 
@@ -377,7 +366,8 @@ final class SettingsStore: ObservableObject {
             apiKey: key(for: provider),
             model: cleanModel.isEmpty ? provider.defaultModel : cleanModel,
             systemPrompt: effectiveSystemPrompt,
-            historyLimit: historyLimit
+            historyLimit: historyLimit,
+            webSearchEnabled: provider == .gemini && webSearchEnabled
         )
     }
 }

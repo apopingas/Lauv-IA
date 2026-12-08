@@ -202,7 +202,7 @@ enum DocumentExporter {
             case .quote(let text):
                 append(InlineParser.runs(text), base: UIFont.italicSystemFont(ofSize: 11.5),
                        color: UIColor.darkGray, style: style(spacing: 8, indent: 12))
-            case .code(let text):
+            case .code(_, let text):
                 let mono = UIFont.monospacedSystemFont(ofSize: 10, weight: .regular)
                 append([InlineRun(text: text, code: true)], base: mono,
                        color: UIColor(white: 0.15, alpha: 1), style: style(spacing: 8, indent: 8))
@@ -350,7 +350,7 @@ enum DocumentExporter {
                     + "<w:spacing w:after=\"120\"/><w:ind w:left=\"360\"/>"
             )
 
-        case .code(let text):
+        case .code(_, let text):
             let lines = text.components(separatedBy: "\n")
             let paragraphs = lines.map { line in
                 docxParagraph(

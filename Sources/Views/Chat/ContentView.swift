@@ -11,6 +11,7 @@ struct ContentView: View {
     @Environment(\.modelContext) private var modelContext
 
     @StateObject private var dictation = DictationManager()
+    @ObservedObject private var speech = SpeechPlayer.shared
     @FocusState private var inputFocused: Bool
 
     @State private var showSettings = false
@@ -19,8 +20,8 @@ struct ContentView: View {
     @State private var showLiveCall = false
     @State private var showFileImporter = false
     @State private var showSetup = false
-    @State private var showPaywall = false
-    @AppStorage("userSubscriptionPlan") private var subscriptionPlan: String = "free"
+    @State private var editingMessage: ChatMessage?
+    @State private var editingText = ""
     @State private var pickerItems: [PhotosPickerItem] = []
     @State private var dictationBase = ""
 
@@ -154,9 +155,6 @@ struct ContentView: View {
             KeySetupWizard()
                 .environmentObject(settings)
         }
-        .sheet(isPresented: $showPaywall) {
-            PaywallView()
-        }
         .photosPicker(
             isPresented: $showPhotoPicker,
             selection: $pickerItems,
@@ -173,6 +171,24 @@ struct ContentView: View {
         }
         .fullScreenCover(isPresented: $showLiveCall) {
             GeminiLiveView()
+                .environmentObject(chat)
+                .environmentObject(settings)
+        }
+        .alert(
+            "Editar mensaje",
+            isPresented: Binding(
+                get: { editingMessage != nil },
+                set: { if !$0 { editingMessage = nil } }
+            )
+        ) {
+            TextField("Mensaje", text: $editingText)
+            Button("Enviar") {
+                if let target = editingMessage {
+                    chat.editMessage(target, newText: editingText, using: settings)
+                }
+                editingMessage = nil
+            }
+            Button("Cancelar", role: .cancel) { editingMessage = nil }
         }
         .alert(
             "Dictado",
@@ -254,20 +270,14 @@ struct ContentView: View {
     private var modelMenu: some View {
         Menu {
             ForEach(AIProvider.allCases) { provider in
-                // Claude requiere Plan Pro o Ultra: en el plan gratis muestra el candado y abre los planes.
-                let locked = provider == .claude && subscriptionPlan == "free"
                 Button {
-                    if locked {
-                        showPaywall = true
-                    } else {
-                        settings.provider = provider
-                    }
+                    settings.provider = provider
                 } label: {
                     Label(
                         provider.displayName,
-                        systemImage: locked ? "lock.fill" : (settings.provider == provider ? "checkmark" : provider.symbol)
+                        systemImage: settings.provider == provider ? "checkmark" : provider.symbol
                     )
-                    Text(locked ? "Requiere Plan Pro o Ultra" : provider.tagline)
+                    Text(provider.tagline)
                 }
             }
         } label: {
@@ -331,10 +341,17 @@ struct ContentView: View {
                         if message.isBlankAssistant {
                             ThinkingBubble(label: chat.isGeneratingImage ? "Creando imagen…" : "Pensando…")
                         } else {
+                            let streamingThis = chat.isLoading && message.id == chat.messages.last?.id
                             MessageBubble(
                                 message: message,
                                 onRetry: retryAction(for: message),
-                                isStreaming: chat.isLoading && message.id == chat.messages.last?.id
+                                onEdit: editAction(for: message),
+                                onRegenerate: regenerateAction(for: message),
+                                isSpeaking: speech.speakingMessageID == message.id,
+                                onToggleSpeak: { plainText in
+                                    speech.toggle(messageID: message.id, text: plainText)
+                                },
+                                isStreaming: streamingThis
                             )
                             .equatable()
                         }
@@ -347,9 +364,14 @@ struct ContentView: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .simultaneousGesture(TapGesture().onEnded { _ in inputFocused = false })
-            .onChange(of: chat.messages.count) { _, _ in scrollToBottom(proxy, animated: true) }
-            .onChange(of: chat.scrollTick) { _, _ in scrollToBottom(proxy, animated: false) }
-            .onChange(of: chat.currentID) { _, _ in scrollToBottom(proxy, animated: false) }
+            // Solo baja al enviar un mensaje o cambiar de chat: nunca obliga a bajar mientras la IA escribe.
+            .onChange(of: chat.messages.count) { oldCount, newCount in
+                if newCount > oldCount { scrollToBottom(proxy, animated: true) }
+            }
+            .onChange(of: chat.currentID) { _, _ in
+                speech.stop()
+                scrollToBottom(proxy, animated: false)
+            }
         }
     }
 
@@ -366,56 +388,107 @@ struct ContentView: View {
         return { chat.retry(using: settings) }
     }
 
+    private func editAction(for message: ChatMessage) -> (() -> Void)? {
+        guard message.role == .user, !chat.isLoading, !message.text.isEmpty else { return nil }
+        return {
+            editingText = message.text
+            editingMessage = message
+        }
+    }
+
+    private func regenerateAction(for message: ChatMessage) -> (() -> Void)? {
+        guard message.role == .assistant, !message.isError, !chat.isLoading else { return nil }
+        return { chat.regenerate(from: message, using: settings) }
+    }
+
     // MARK: Barra de escritura flotante
+
+    private static let quickPrompts: [(title: String, icon: String, prompt: String)] = [
+        ("Resumir", "text.alignleft", "Resume esto de forma clara y en puntos clave: "),
+        ("Explicar simple", "lightbulb", "Explícame de forma muy sencilla y con un ejemplo: "),
+        ("Traducir", "globe", "Traduce esto de forma natural al español: "),
+        ("Crear PDF", "doc.richtext", "Créame un PDF bien estructurado sobre: "),
+        ("Revisar código", "chevron.left.forwardslash.chevron.right", "Revisa este código, encuentra posibles errores y mejóralo:\n\n")
+    ]
+
+    private var quickPromptsStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(Self.quickPrompts, id: \.title) { item in
+                    Button {
+                        chat.input = item.prompt
+                        inputFocused = true
+                    } label: {
+                        Label(item.title, systemImage: item.icon)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .glass(in: Capsule(), material: .ultraThinMaterial)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 14)
+        }
+    }
 
     private var inputBar: some View {
         let canSend = !chat.input.trimmed.isEmpty || !chat.pendingImages.isEmpty || !chat.pendingFiles.isEmpty
         let showsVoiceButton = !canSend && !chat.isLoading
         return VStack(spacing: 8) {
-            if chat.imageMode {
-                imageModeChip
+            if chat.input.isEmpty && !chat.isLoading && !chat.imageMode && chat.pendingImages.isEmpty && chat.pendingFiles.isEmpty {
+                quickPromptsStrip
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
-            if !chat.pendingImages.isEmpty || !chat.pendingFiles.isEmpty {
-                attachmentStrip
-            }
-            HStack(alignment: .bottom, spacing: 8) {
-                attachMenu
 
-                TextField(chat.imageMode ? "Describe la imagen que quieres crear…" : "Escribe un mensaje…", text: $chat.input, axis: .vertical)
-                    .focused($inputFocused)
-                    .lineLimit(1...5)
-                    .padding(.vertical, 9)
-
-                fileButton
-
-                // Micrófono contextual: solo con el campo de texto enfocado (o mientras se dicta).
-                if inputFocused || dictation.isRecording {
-                    micButton
-                        .transition(.scale.combined(with: .opacity))
+            VStack(spacing: 8) {
+                if chat.imageMode {
+                    imageModeChip
                 }
+                if !chat.pendingImages.isEmpty || !chat.pendingFiles.isEmpty {
+                    attachmentStrip
+                }
+                HStack(alignment: .bottom, spacing: 8) {
+                    attachMenu
 
-                // Campo vacío y sin envío en curso → voz en vivo; con texto → enviar.
-                Group {
-                    if showsVoiceButton {
-                        voiceButton
-                            .transition(.scale.combined(with: .opacity))
-                    } else {
-                        sendButton(canSend: canSend)
+                    TextField(chat.imageMode ? "Describe la imagen que quieres crear…" : "Escribe un mensaje…", text: $chat.input, axis: .vertical)
+                        .focused($inputFocused)
+                        .lineLimit(1...5)
+                        .padding(.vertical, 9)
+
+                    fileButton
+
+                    // Micrófono contextual: solo con el campo de texto enfocado (o mientras se dicta).
+                    if inputFocused || dictation.isRecording {
+                        micButton
                             .transition(.scale.combined(with: .opacity))
                     }
+
+                    // Campo vacío y sin envío en curso → voz en vivo; con texto → enviar.
+                    Group {
+                        if showsVoiceButton {
+                            voiceButton
+                                .transition(.scale.combined(with: .opacity))
+                        } else {
+                            sendButton(canSend: canSend)
+                                .transition(.scale.combined(with: .opacity))
+                        }
+                    }
+                    .animation(.spring(response: 0.25, dampingFraction: 0.8), value: showsVoiceButton)
                 }
-                .animation(.spring(response: 0.25, dampingFraction: 0.8), value: showsVoiceButton)
             }
+            .animation(.spring(response: 0.3, dampingFraction: 0.8), value: inputFocused)
+            .animation(.spring(response: 0.3, dampingFraction: 0.8), value: dictation.isRecording)
+            .padding(.leading, 8)
+            .padding(.trailing, 6)
+            .padding(.vertical, 6)
+            .glass(in: RoundedRectangle(cornerRadius: 28, style: .continuous), material: .regularMaterial)
+            .padding(.horizontal, 12)
+            .padding(.top, 2)
+            .padding(.bottom, 6)
         }
-        .animation(.spring(response: 0.3, dampingFraction: 0.8), value: inputFocused)
-        .animation(.spring(response: 0.3, dampingFraction: 0.8), value: dictation.isRecording)
-        .padding(.leading, 8)
-        .padding(.trailing, 6)
-        .padding(.vertical, 6)
-        .glass(in: RoundedRectangle(cornerRadius: 28, style: .continuous), material: .regularMaterial)
-        .padding(.horizontal, 12)
-        .padding(.top, 6)
-        .padding(.bottom, 6)
+        .animation(.easeInOut(duration: 0.2), value: chat.input.isEmpty)
         .alert(
             "Aviso",
             isPresented: Binding(
@@ -539,6 +612,7 @@ struct ContentView: View {
 
     private var voiceButton: some View {
         Button {
+            speech.stop()
             dictation.stop()
             inputFocused = false
             showLiveCall = true

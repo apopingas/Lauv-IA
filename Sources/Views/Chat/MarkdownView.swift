@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - Markdown básico
 
@@ -8,7 +9,7 @@ enum MDBlock {
     case bullet(String, indent: Int)
     case numbered(String, String)
     case quote(String)
-    case code(String)
+    case code(language: String?, content: String)
     case table(header: [String], rows: [[String]])
     case rule
 }
@@ -31,6 +32,7 @@ enum MarkdownParser {
         var blocks: [MDBlock] = []
         var paragraph: [String] = []
         var code: [String] = []
+        var codeLanguage: String?
         var inCode = false
         var index = 0
 
@@ -48,11 +50,14 @@ enum MarkdownParser {
 
             if trimmed.hasPrefix("```") {
                 if inCode {
-                    blocks.append(.code(code.joined(separator: "\n")))
+                    blocks.append(.code(language: codeLanguage, content: code.joined(separator: "\n")))
                     code.removeAll()
+                    codeLanguage = nil
                     inCode = false
                 } else {
                     flushParagraph()
+                    let lang = trimmed.dropFirst(3).trimmingCharacters(in: .whitespaces)
+                    codeLanguage = lang.isEmpty ? nil : lang
                     inCode = true
                 }
                 continue
@@ -126,7 +131,7 @@ enum MarkdownParser {
         }
 
         if inCode {
-            blocks.append(.code(code.joined(separator: "\n")))
+            blocks.append(.code(language: codeLanguage, content: code.joined(separator: "\n")))
         }
         flushParagraph()
         return blocks
@@ -219,13 +224,8 @@ struct MarkdownView: View {
                 inline(value)
                     .foregroundStyle(.secondary)
             }
-        case .code(let value):
-            ScrollView(.horizontal, showsIndicators: false) {
-                Text(value)
-                    .font(.system(.footnote, design: .monospaced))
-                    .padding(12)
-            }
-            .background(Color.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        case .code(let language, let value):
+            CodeBlockView(language: language, code: value)
         case .table(let header, let rows):
             tableView(header: header, rows: rows)
         case .rule:
@@ -271,5 +271,68 @@ struct MarkdownView: View {
             .overlay {
                 Rectangle().strokeBorder(Color.white.opacity(0.10), lineWidth: 0.5)
             }
+    }
+}
+
+// MARK: - Bloque de código separado con botón de copiar
+
+private struct CodeBlockView: View {
+    let language: String?
+    let code: String
+    @State private var copied = false
+
+    private var headerLabel: String {
+        guard let language, !language.isEmpty else { return "Código" }
+        return language.uppercased()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Label(headerLabel, systemImage: "chevron.left.forwardslash.chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 8)
+                Button {
+                    UIPasteboard.general.string = code
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    withAnimation { copied = true }
+                    Task {
+                        try? await Task.sleep(nanoseconds: 1_400_000_000)
+                        withAnimation { copied = false }
+                    }
+                } label: {
+                    Label(copied ? "Copiado" : "Copiar código", systemImage: copied ? "checkmark" : "doc.on.doc")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(copied ? Color.green : Color.primary.opacity(0.85))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.primary.opacity(0.10), in: Capsule())
+                        .contentTransition(.symbolEffect(.replace))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Copiar bloque de código")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(Color.black.opacity(0.28))
+
+            Divider().opacity(0.25)
+
+            ScrollView(.horizontal, showsIndicators: true) {
+                Text(code)
+                    .font(.system(.footnote, design: .monospaced))
+                    .textSelection(.enabled)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .background(Color.black.opacity(0.32), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5)
+        }
+        .padding(.vertical, 2)
     }
 }

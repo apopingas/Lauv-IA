@@ -42,7 +42,11 @@ struct HistoryView: View {
     private var filtered: [Conversation] {
         let text = query.trimmed
         guard !text.isEmpty else { return conversations }
-        return conversations.filter { $0.title.localizedCaseInsensitiveContains(text) }
+        return conversations.filter { conversation in
+            if conversation.title.localizedCaseInsensitiveContains(text) { return true }
+            if conversation.preview.localizedCaseInsensitiveContains(text) { return true }
+            return conversation.messages.contains { $0.text.localizedCaseInsensitiveContains(text) }
+        }
     }
 
     var body: some View {

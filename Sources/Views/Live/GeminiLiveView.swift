@@ -13,7 +13,11 @@ enum LiveTheme {
 
 struct GeminiLiveView: View {
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var chat: ChatViewModel
+    @EnvironmentObject private var settings: SettingsStore
     @StateObject private var service = GeminiLiveService()
+    @State private var showSubtitles = true
+    @State private var didSaveTranscript = false
 
     private var isActiveCall: Bool {
         service.state == .listening || service.state == .speaking
@@ -38,13 +42,28 @@ struct GeminiLiveView: View {
         }
     }
 
+    /// Último texto del usuario (en vivo o último turno guardado).
+    private var displayedUserSubtitle: String {
+        let live = service.liveUserText.trimmed
+        if !live.isEmpty { return live }
+        return service.transcriptMessages.last(where: { $0.role == .user })?.text ?? ""
+    }
+
+    /// Último texto de Orión (en vivo o último turno guardado).
+    private var displayedAssistantSubtitle: String {
+        let live = service.liveAssistantText.trimmed
+        if !live.isEmpty { return live }
+        return service.transcriptMessages.last(where: { $0.role == .assistant })?.text ?? ""
+    }
+
     var body: some View {
         ZStack {
             background
 
             VStack(spacing: 0) {
-                headerPill
+                topBar
                     .padding(.top, 20)
+                    .padding(.horizontal, 16)
 
                 Spacer(minLength: 0)
 
@@ -58,10 +77,17 @@ struct GeminiLiveView: View {
                     )
 
                     Text(statusText)
-                        .font(.system(size: 20, weight: .medium))
+                        .font(.system(size: 19, weight: .medium))
                         .foregroundStyle(.white)
-                        .padding(.top, 10)
+                        .padding(.top, 6)
                         .animation(.easeInOut(duration: 0.2), value: statusText)
+
+                    if showSubtitles {
+                        subtitlesCard
+                            .padding(.horizontal, 20)
+                            .padding(.top, 14)
+                            .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    }
 
                     if let message = service.errorMessage {
                         Text(message)
@@ -76,29 +102,100 @@ struct GeminiLiveView: View {
                 Spacer(minLength: 0)
 
                 controls
-                    .padding(.bottom, 36)
+                    .padding(.bottom, 34)
             }
         }
         .preferredColorScheme(.dark)
-        .task { await service.start() }
-        .onDisappear { service.stop() }
+        .task { await service.start(personalMemory: settings.personalMemory) }
+        .onDisappear { endCallAndSave() }
+    }
+
+    private func endCallAndSave() {
+        if !didSaveTranscript {
+            didSaveTranscript = true
+            let messages = service.finalizeTranscript()
+            chat.saveLiveConversation(messages, using: settings)
+        }
+        service.stop()
     }
 
     // MARK: Cabecera
 
-    private var headerPill: some View {
-        HStack(spacing: 8) {
-            Circle()
-                .fill(statusDotColor)
-                .frame(width: 8, height: 8)
-                .shadow(color: statusDotColor.opacity(0.8), radius: 4)
-            Text("Orión Live")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.92))
+    private var topBar: some View {
+        ZStack {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(statusDotColor)
+                    .frame(width: 8, height: 8)
+                    .shadow(color: statusDotColor.opacity(0.8), radius: 4)
+                Text("Orión Live")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.92))
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .glass(in: Capsule(), material: .ultraThinMaterial)
+
+            HStack {
+                Spacer()
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        showSubtitles.toggle()
+                    }
+                } label: {
+                    Image(systemName: showSubtitles ? "captions.bubble.fill" : "captions.bubble")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(showSubtitles ? LiveTheme.cyan : .white.opacity(0.65))
+                        .frame(width: 38, height: 38)
+                        .glass(in: Circle(), material: .ultraThinMaterial)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(showSubtitles ? "Ocultar subtítulos" : "Mostrar subtítulos")
+            }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .glass(in: Capsule(), material: .ultraThinMaterial)
+    }
+
+    // MARK: Subtítulos en vivo
+
+    @ViewBuilder
+    private var subtitlesCard: some View {
+        let userText = displayedUserSubtitle
+        let aiText = displayedAssistantSubtitle
+
+        if !userText.isEmpty || !aiText.isEmpty {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    if !userText.isEmpty {
+                        HStack(alignment: .top, spacing: 6) {
+                            Text("Tú:")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(LiveTheme.cyan)
+                            Text(userText)
+                                .font(.subheadline)
+                                .foregroundStyle(.white.opacity(0.88))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                    if !aiText.isEmpty {
+                        HStack(alignment: .top, spacing: 6) {
+                            Text("Orión:")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(LiveTheme.magenta)
+                            Text(aiText)
+                                .font(.subheadline)
+                                .foregroundStyle(.white)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+            }
+            .frame(maxHeight: 120)
+            .glass(in: RoundedRectangle(cornerRadius: 20, style: .continuous), material: .ultraThinMaterial)
+            .animation(.easeOut(duration: 0.15), value: userText)
+            .animation(.easeOut(duration: 0.15), value: aiText)
+        }
     }
 
     // MARK: Fondo
@@ -154,7 +251,7 @@ struct GeminiLiveView: View {
                     background: LiveTheme.violet
                 ) {
                     service.stop()
-                    Task { await service.start() }
+                    Task { await service.start(personalMemory: settings.personalMemory) }
                 }
             } else if !service.missingAPIKey {
                 circleButton(
@@ -175,7 +272,7 @@ struct GeminiLiveView: View {
                 foreground: .white,
                 background: .red
             ) {
-                service.stop()
+                endCallAndSave()
                 dismiss()
             }
         }

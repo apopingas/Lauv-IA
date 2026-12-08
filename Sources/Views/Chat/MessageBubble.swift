@@ -6,6 +6,10 @@ import UIKit
 struct MessageBubble: View, Equatable {
     let message: ChatMessage
     var onRetry: (() -> Void)? = nil
+    var onEdit: (() -> Void)? = nil
+    var onRegenerate: (() -> Void)? = nil
+    var isSpeaking = false
+    var onToggleSpeak: ((String) -> Void)? = nil
     var isStreaming = false
     @State private var copied = false
     @State private var shareFile: ShareFile?
@@ -13,7 +17,12 @@ struct MessageBubble: View, Equatable {
 
     /// Solo se vuelve a dibujar si cambia el mensaje (evita redibujar todas las burbujas en cada fragmento del streaming).
     static func == (lhs: MessageBubble, rhs: MessageBubble) -> Bool {
-        lhs.message == rhs.message && (lhs.onRetry == nil) == (rhs.onRetry == nil) && lhs.isStreaming == rhs.isStreaming
+        lhs.message == rhs.message
+            && (lhs.onRetry == nil) == (rhs.onRetry == nil)
+            && (lhs.onEdit == nil) == (rhs.onEdit == nil)
+            && (lhs.onRegenerate == nil) == (rhs.onRegenerate == nil)
+            && lhs.isSpeaking == rhs.isSpeaking
+            && lhs.isStreaming == rhs.isStreaming
     }
 
     private var shape: RoundedRectangle {
@@ -59,6 +68,20 @@ struct MessageBubble: View, Equatable {
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
             .glass(in: shape, material: .regularMaterial, tint: .blue)
+            .contextMenu {
+                if !message.text.isEmpty {
+                    Button {
+                        UIPasteboard.general.string = message.text
+                    } label: {
+                        Label("Copiar", systemImage: "doc.on.doc")
+                    }
+                    if let onEdit {
+                        Button(action: onEdit) {
+                            Label("Editar mensaje", systemImage: "pencil")
+                        }
+                    }
+                }
+            }
         } else {
             VStack(alignment: .leading, spacing: 8) {
                 if !message.generatedImages.isEmpty {
@@ -70,11 +93,18 @@ struct MessageBubble: View, Equatable {
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(.secondary)
                 }
-                if !message.text.isEmpty {
-                    HStack(spacing: 18) {
+                if !isStreaming && !message.text.isEmpty {
+                    HStack(spacing: 16) {
                         copyButton
+                        if onToggleSpeak != nil {
+                            speakButton
+                        }
+                        if let onRegenerate {
+                            regenerateButton(action: onRegenerate)
+                        }
                         exportMenu
                     }
+                    .padding(.top, 2)
                 }
             }
             .padding(14)
@@ -134,6 +164,33 @@ struct MessageBubble: View, Equatable {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Copiar respuesta")
+    }
+
+    private var speakButton: some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            onToggleSpeak?(parsed.plainText)
+        } label: {
+            Label(
+                isSpeaking ? "Detener" : "Escuchar",
+                systemImage: isSpeaking ? "stop.circle.fill" : "speaker.wave.2"
+            )
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(isSpeaking ? Color.blue : Color.secondary)
+            .contentTransition(.symbolEffect(.replace))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(isSpeaking ? "Detener lectura en voz alta" : "Escuchar respuesta")
+    }
+
+    private func regenerateButton(action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label("Regenerar", systemImage: "arrow.clockwise")
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.secondary)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Regenerar respuesta")
     }
 
     private var exportMenu: some View {

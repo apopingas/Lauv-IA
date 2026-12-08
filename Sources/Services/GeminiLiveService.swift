@@ -199,6 +199,12 @@ final class GeminiLiveService: ObservableObject {
     @Published private(set) var errorMessage: String?
     @Published private(set) var missingAPIKey = false
 
+    /// Subtítulos en vivo de lo que dice el usuario y lo que responde Orión.
+    @Published private(set) var liveUserText: String = ""
+    @Published private(set) var liveAssistantText: String = ""
+    /// Historial completo de turnos de la llamada actual (para guardar al colgar).
+    @Published private(set) var transcriptMessages: [ChatMessage] = []
+
     // Conexión
     private var session: URLSession?
     private var socket: URLSessionWebSocketTask?
@@ -206,6 +212,7 @@ final class GeminiLiveService: ObservableObject {
     private var connectTimeoutTask: Task<Void, Never>?
     private var drainTask: Task<Void, Never>?
     private var audio: LiveAudioEngine?
+    private var personalMemory: String = ""
 
     // Reproducción / niveles
     private var playbackGeneration = 0
@@ -221,8 +228,9 @@ final class GeminiLiveService: ObservableObject {
 
     // MARK: Control público
 
-    func start() async {
+    func start(personalMemory: String = "") async {
         guard state == .idle else { return }
+        self.personalMemory = personalMemory.trimmed
         errorMessage = nil
         missingAPIKey = false
 
@@ -259,6 +267,15 @@ final class GeminiLiveService: ObservableObject {
         micLevel = 0
         loudFrames = 0
         refreshLevel()
+    }
+
+    /// Consolida cualquier subtítulo pendiente y devuelve la conversación completa de la llamada.
+    func finalizeTranscript() -> [ChatMessage] {
+        commitUserTurnIfNeeded()
+        commitAssistantTurnIfNeeded()
+        let result = transcriptMessages
+        transcriptMessages = []
+        return result
     }
 
     /// Cuelga: cierra el WebSocket, libera `AVAudioEngine` y desactiva la sesión de audio.
@@ -328,7 +345,11 @@ final class GeminiLiveService: ObservableObject {
     }
 
     private func setupPayload() -> [String: Any] {
-        [
+        var prompt = Self.systemPrompt
+        if !personalMemory.isEmpty {
+            prompt += "\n\nInformación personal del usuario (tenla en cuenta de forma natural sin repetirla sin motivo):\n" + personalMemory
+        }
+        return [
             "setup": [
                 "model": Self.model,
                 "generationConfig": [
@@ -340,8 +361,10 @@ final class GeminiLiveService: ObservableObject {
                     ]
                 ],
                 "systemInstruction": [
-                    "parts": [["text": Self.systemPrompt]]
-                ]
+                    "parts": [["text": prompt]]
+                ],
+                "inputAudioTranscription": [String: Any](),
+                "outputAudioTranscription": [String: Any]()
             ] as [String: Any]
         ]
     }
@@ -416,23 +439,62 @@ final class GeminiLiveService: ObservableObject {
         if content["interrupted"] as? Bool == true {
             interruptPlayback()
             dropAudioUntilTurnBoundary = false
+            commitAssistantTurnIfNeeded()
+        }
+
+        // Subtítulo en vivo de lo que dice el usuario
+        if let inputTranscription = content["inputTranscription"] as? [String: Any],
+           let text = inputTranscription["text"] as? String, !text.isEmpty {
+            commitAssistantTurnIfNeeded()
+            liveUserText += text
+        }
+
+        // Subtítulo en vivo de lo que responde Orión
+        if let outputTranscription = content["outputTranscription"] as? [String: Any],
+           let text = outputTranscription["text"] as? String, !text.isEmpty {
+            commitUserTurnIfNeeded()
+            liveAssistantText += text
         }
 
         if let turn = content["modelTurn"] as? [String: Any],
            let parts = turn["parts"] as? [[String: Any]] {
             for part in parts {
-                guard let inline = part["inlineData"] as? [String: Any],
-                      let base64 = inline["data"] as? String,
-                      let pcm = Data(base64Encoded: base64)
-                else { continue }
-                playChunk(pcm)
+                if let inline = part["inlineData"] as? [String: Any],
+                   let base64 = inline["data"] as? String,
+                   let pcm = Data(base64Encoded: base64) {
+                    commitUserTurnIfNeeded()
+                    playChunk(pcm)
+                }
             }
         }
 
         if content["turnComplete"] as? Bool == true {
             dropAudioUntilTurnBoundary = false
+            commitAssistantTurnIfNeeded()
             scheduleDrainCheck()
         }
+    }
+
+    private func commitUserTurnIfNeeded() {
+        let clean = liveUserText.trimmed
+        guard !clean.isEmpty else { return }
+        if let last = transcriptMessages.last, last.role == .user {
+            transcriptMessages[transcriptMessages.count - 1].text += " " + clean
+        } else {
+            transcriptMessages.append(ChatMessage(role: .user, text: clean))
+        }
+        liveUserText = ""
+    }
+
+    private func commitAssistantTurnIfNeeded() {
+        let clean = liveAssistantText.trimmed
+        guard !clean.isEmpty else { return }
+        if let last = transcriptMessages.last, last.role == .assistant {
+            transcriptMessages[transcriptMessages.count - 1].text += " " + clean
+        } else {
+            transcriptMessages.append(ChatMessage(role: .assistant, text: clean, routedProvider: AIProvider.gemini.rawValue))
+        }
+        liveAssistantText = ""
     }
 
     // MARK: Reproducción

@@ -27,7 +27,6 @@ extension AIProvider {
         switch self {
         case .gemini: return URL(string: "https://aistudio.google.com/apikey")!
         case .groq: return URL(string: "https://console.groq.com/keys")!
-        case .claude: return URL(string: "https://console.anthropic.com/settings/keys")!
         }
     }
 
@@ -35,7 +34,6 @@ extension AIProvider {
         switch self {
         case .gemini: return "Google AI Studio"
         case .groq: return "Groq Console"
-        case .claude: return "Anthropic Console"
         }
     }
 
@@ -55,13 +53,6 @@ extension AIProvider {
                 "Copia la clave: solo se muestra una vez.",
                 "Vuelve aquí y pulsa «Pegar desde el portapapeles»."
             ]
-        case .claude:
-            return [
-                "Pulsa «Abrir Anthropic Console» e inicia sesión.",
-                "Añade créditos en Billing: la API de Claude es de pago.",
-                "Pulsa «Create Key» y copia la clave (empieza por sk-ant-).",
-                "Vuelve aquí y pulsa «Pegar desde el portapapeles»."
-            ]
         }
     }
 
@@ -75,13 +66,7 @@ extension AIProvider {
             return "Eso no parece una clave de API. Vuelve a copiarla completa."
         }
         if let owner = AIProvider.allCases.first(where: { $0 != self && $0.ownsKeyFormat(key) }) {
-            if owner == .claude {
-                return "Esa es una clave de \(owner.displayName). Se guarda desde Ajustes, no en este asistente."
-            }
             return "Esa es una clave de \(owner.displayName). Pégala en el paso de \(owner.displayName)."
-        }
-        if self == .claude && !key.hasPrefix("sk-ant-") {
-            return "Las claves de \(displayName) empiezan por sk-ant-. Vuelve a copiarla."
         }
         return nil
     }
@@ -91,7 +76,6 @@ extension AIProvider {
         switch self {
         case .groq: return key.hasPrefix("gsk_")
         case .gemini: return key.hasPrefix("AIza")
-        case .claude: return key.hasPrefix("sk-ant-")
         }
     }
 }

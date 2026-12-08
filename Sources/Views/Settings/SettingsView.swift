@@ -7,14 +7,13 @@ struct SettingsView: View {
     @State private var modelsStatus: [AIProvider: String] = [:]
     @State private var loadingProvider: AIProvider?
     @State private var showWizard = false
-    @State private var showPaywall = false
-    @AppStorage("userSubscriptionPlan") private var subscriptionPlan: String = "free"
 
     /// Campo con el foco del teclado. Un único origen de verdad evita que el teclado se cierre al escribir o pegar.
     private enum Field: Hashable {
         case key(AIProvider)
         case model(AIProvider)
         case imageModel
+        case memory
         case prompt
     }
 
@@ -33,30 +32,6 @@ struct SettingsView: View {
                                 }
                             }
                             .pickerStyle(.segmented)
-                        }
-
-                        GlassCard(title: "Tu plan", icon: "crown.fill") {
-                            let plan = SubscriptionPlan(rawValue: subscriptionPlan) ?? .free
-                            HStack(alignment: .center, spacing: 12) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Plan \(plan.title)")
-                                        .font(.headline)
-                                    Text(plan.price)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                Spacer(minLength: 0)
-                                Button {
-                                    showPaywall = true
-                                } label: {
-                                    Text("Ver planes")
-                                        .font(.subheadline.weight(.semibold))
-                                        .padding(.horizontal, 16)
-                                        .padding(.vertical, 9)
-                                        .glass(in: Capsule(), material: .regularMaterial, tint: .indigo)
-                                }
-                                .buttonStyle(.plain)
-                            }
                         }
 
                         GlassCard(title: "Claves gratuitas", icon: "wand.and.stars") {
@@ -78,7 +53,17 @@ struct SettingsView: View {
 
                         providerCard(.groq)
                         providerCard(.gemini)
-                        providerCard(.claude)
+
+                        GlassCard(title: "Sobre mí (Memoria personal)", icon: "person.badge.shield.checkmark") {
+                            TextEditor(text: $settings.personalMemory)
+                                .focused($focusedField, equals: .memory)
+                                .scrollContentBackground(.hidden)
+                                .frame(minHeight: 90)
+                                .glassField()
+                            Text("Cuéntale a Lauv AI quién eres, tus gustos, proyectos o cómo prefieres que responda. Se aplica en todas las personalidades y en Orión Live.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
 
                         GlassCard(title: "Personalidad (System Prompt)", icon: "person.text.rectangle") {
                             TextEditor(text: $settings.systemPrompt)
@@ -125,9 +110,6 @@ struct SettingsView: View {
                 KeySetupWizard()
                     .environmentObject(settings)
             }
-            .sheet(isPresented: $showPaywall) {
-                PaywallView()
-            }
             .navigationTitle("Ajustes")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)
@@ -148,7 +130,6 @@ struct SettingsView: View {
         switch provider {
         case .groq: return $settings.groqKey
         case .gemini: return $settings.geminiKey
-        case .claude: return $settings.claudeKey
         }
     }
 
@@ -156,7 +137,6 @@ struct SettingsView: View {
         switch provider {
         case .groq: return $settings.groqModel
         case .gemini: return $settings.geminiModel
-        case .claude: return $settings.claudeModel
         }
     }
 
@@ -200,16 +180,34 @@ struct SettingsView: View {
             }
 
             if provider == .gemini {
-                TextField("Modelo de imágenes", text: $settings.imageModel)
-                    .focused($focusedField, equals: .imageModel)
-                    .submitLabel(.done)
-                    .onSubmit { focusedField = nil }
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .glassField()
-                Text("Se usa en el modo «Crear imagen». Por defecto: \(SettingsStore.defaultImageModel). La creación de imágenes puede requerir facturación activa en Google AI Studio.")
+                Toggle("Búsqueda en Google en vivo", isOn: $settings.webSearchEnabled)
+                    .font(.subheadline)
+                Text("Permite a \(AIProvider.gemini.displayName) consultar Internet en tiempo real para información actualizada.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+
+                Divider().opacity(0.3)
+
+                Toggle("Usar \(AIProvider.gemini.displayName) para crear imágenes", isOn: $settings.useGeminiForImages)
+                    .font(.subheadline)
+                Text(settings.useGeminiForImages
+                     ? "Intenta crear imágenes con Gemini (si falla, usa Pollinations AI gratis)."
+                     : "Usa Pollinations AI gratis sin gastar cuota de tu clave.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                if settings.useGeminiForImages {
+                    TextField("Modelo de imágenes", text: $settings.imageModel)
+                        .focused($focusedField, equals: .imageModel)
+                        .submitLabel(.done)
+                        .onSubmit { focusedField = nil }
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .glassField()
+                    Text("Por defecto: \(SettingsStore.defaultImageModel).")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
 
             Button {
@@ -220,12 +218,6 @@ struct SettingsView: View {
                     .font(.footnote.weight(.semibold))
             }
             .disabled(loadingProvider != nil)
-
-            if provider == .claude {
-                Text("Modelo activo: \(provider.modelLabel(modelBinding(provider).wrappedValue))")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-            }
 
             if let status = modelsStatus[provider] {
                 Text(status)
