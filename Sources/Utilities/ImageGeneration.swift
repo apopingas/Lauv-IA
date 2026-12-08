@@ -96,7 +96,7 @@ struct GeneratedImagesView: View {
             }
         }
         .fullScreenCover(item: $viewing) { item in
-            GeneratedImageViewer(item: item)
+            FullscreenImageViewer(imageData: item.data)
         }
         .alert(
             "Fotos",
@@ -109,84 +109,5 @@ struct GeneratedImagesView: View {
         } message: {
             Text(saver.result?.message ?? "")
         }
-    }
-}
-
-// MARK: - Visor a pantalla completa
-
-struct GeneratedImageViewer: View {
-    let item: GeneratedImage
-
-    @Environment(\.dismiss) private var dismiss
-    @StateObject private var saver = PhotoSaver()
-    @State private var scale: CGFloat = 1
-    @State private var baseScale: CGFloat = 1
-
-    var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-
-            if let image = GeneratedImageCache.image(for: item) {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFit()
-                    .scaleEffect(scale)
-                    .gesture(
-                        MagnifyGesture()
-                            .onChanged { value in
-                                scale = min(max(baseScale * value.magnification, 1), 5)
-                            }
-                            .onEnded { _ in
-                                baseScale = scale
-                                if scale < 1.05 {
-                                    withAnimation { scale = 1 }
-                                    baseScale = 1
-                                }
-                            }
-                    )
-                    .onTapGesture(count: 2) {
-                        withAnimation {
-                            scale = scale > 1 ? 1 : 2.5
-                            baseScale = scale
-                        }
-                    }
-            }
-        }
-        .overlay(alignment: .topTrailing) {
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "xmark")
-            }
-            .buttonStyle(GlassIconButtonStyle())
-            .accessibilityLabel("Cerrar")
-            .padding(.trailing, 16)
-            .padding(.top, 8)
-        }
-        .overlay(alignment: .bottom) {
-            Button {
-                if let image = GeneratedImageCache.image(for: item) { saver.save(image) }
-            } label: {
-                Label("Guardar en Fotos", systemImage: "square.and.arrow.down")
-                    .font(.subheadline.weight(.semibold))
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 12)
-                    .glass(in: Capsule(), material: .regularMaterial, tint: .blue)
-            }
-            .buttonStyle(.plain)
-            .padding(.bottom, 24)
-        }
-        .alert(
-            "Fotos",
-            isPresented: Binding(
-                get: { saver.result != nil },
-                set: { if !$0 { saver.result = nil } }
-            )
-        ) {
-            Button("Aceptar", role: .cancel) {}
-        } message: {
-            Text(saver.result?.message ?? "")
-        }
-        .preferredColorScheme(.dark)
     }
 }

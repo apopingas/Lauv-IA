@@ -11,6 +11,7 @@ struct MessageBubble: View, Equatable {
     var isSpeaking = false
     var onToggleSpeak: ((String) -> Void)? = nil
     var isStreaming = false
+    @Environment(\.colorScheme) private var colorScheme
     @State private var copied = false
     @State private var shareFile: ShareFile?
     @State private var viewingImage: ViewableImage?
@@ -30,11 +31,15 @@ struct MessageBubble: View, Equatable {
         RoundedRectangle(cornerRadius: 22, style: .continuous)
     }
 
+    private var userBubbleFill: Color {
+        colorScheme == .dark ? Color(white: 0.16) : Color(white: 0.90)
+    }
+
     var body: some View {
         HStack(spacing: 0) {
             if message.role == .user { Spacer(minLength: 48) }
             bubble
-            if message.role == .assistant { Spacer(minLength: 28) }
+            if message.role == .assistant { Spacer(minLength: 8) }
         }
         .frame(maxWidth: .infinity)
         .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity), removal: .opacity))
@@ -66,12 +71,19 @@ struct MessageBubble: View, Equatable {
                 if !message.images.isEmpty { imageRow }
                 if !message.text.isEmpty {
                     Text(message.text)
+                        .foregroundStyle(colorScheme == .dark ? .white : .primary)
                         .textSelection(.enabled)
                 }
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
-            .glass(in: shape, material: .regularMaterial, tint: .blue)
+            .background(userBubbleFill, in: shape)
+            .overlay {
+                shape.strokeBorder(
+                    colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06),
+                    lineWidth: 0.5
+                )
+            }
             .contextMenu {
                 if !message.text.isEmpty {
                     Button {
@@ -87,11 +99,16 @@ struct MessageBubble: View, Equatable {
                 }
             }
         } else {
-            VStack(alignment: .leading, spacing: 8) {
+            // Respuesta de la IA sin fondo: se integra directamente sobre el negro puro con texto blanco.
+            VStack(alignment: .leading, spacing: 10) {
                 if !message.generatedImages.isEmpty {
                     GeneratedImagesView(images: message.generatedImages)
                 }
                 assistantBody
+                    .foregroundStyle(colorScheme == .dark ? .white : .primary)
+                if !message.sources.isEmpty {
+                    sourcesStrip
+                }
                 if let routed = message.routedProvider.flatMap({ AIProvider(rawValue: $0) }) {
                     Label("Procesado con \(routed.displayName)", systemImage: "arrow.triangle.branch")
                         .font(.caption2.weight(.medium))
@@ -111,9 +128,34 @@ struct MessageBubble: View, Equatable {
                     .padding(.top, 2)
                 }
             }
-            .padding(14)
-            .glass(in: shape, material: .ultraThinMaterial)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 4)
         }
+    }
+
+    private var sourcesStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(message.sources) { source in
+                    if let url = URL(string: source.url) {
+                        Link(destination: url) {
+                            HStack(spacing: 5) {
+                                Image(systemName: "globe")
+                                    .font(.caption2)
+                                Text(source.title)
+                                    .font(.caption2.weight(.medium))
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Color.primary.opacity(0.08), in: Capsule())
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.top, 2)
     }
 
     private var parsed: ParsedMessage {
@@ -186,7 +228,7 @@ struct MessageBubble: View, Equatable {
                 systemImage: isSpeaking ? "stop.circle.fill" : "speaker.wave.2"
             )
             .font(.caption2.weight(.medium))
-            .foregroundStyle(isSpeaking ? Color.blue : Color.secondary)
+            .foregroundStyle(isSpeaking ? LiveTheme.purple : Color.secondary)
             .contentTransition(.symbolEffect(.replace))
         }
         .buttonStyle(.plain)

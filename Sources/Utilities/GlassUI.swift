@@ -103,8 +103,8 @@ struct GlassCard<Content: View>: View {
 
 // MARK: - Fondo
 
-/// `calm == false`: manchas de color animadas (pantalla de bienvenida).
-/// `calm == true`: fondo casi negro y estático.
+/// `calm == false`: manchas moradas animadas (pantalla de bienvenida / nuevo chat).
+/// `calm == true`: negro puro OLED en modo oscuro (chat activo y ajustes).
 struct LiquidBackground: View {
     var calm = false
     @Environment(\.colorScheme) private var scheme
@@ -117,21 +117,13 @@ struct LiquidBackground: View {
                 colorful.transition(.opacity)
             }
         }
-        .animation(.easeInOut(duration: 1.2), value: calm)
+        .animation(.easeInOut(duration: 0.7), value: calm)
     }
 
     private var calmBase: some View {
-        ZStack {
-            scheme == .dark
-                ? Color(red: 0.015, green: 0.015, blue: 0.025)
-                : Color(red: 0.95, green: 0.95, blue: 0.97)
-            RadialGradient(
-                colors: [Color.indigo.opacity(scheme == .dark ? 0.16 : 0.10), Color.clear],
-                center: .top,
-                startRadius: 0,
-                endRadius: 420
-            )
-        }
+        scheme == .dark
+            ? Color.black
+            : Color(red: 0.96, green: 0.96, blue: 0.98)
     }
 
     private var colorful: some View {
@@ -139,10 +131,10 @@ struct LiquidBackground: View {
             let t = reduceMotion ? 0 : context.date.timeIntervalSinceReferenceDate
             GeometryReader { geo in
                 ZStack {
-                    blob(.indigo, phase: 0.0, speed: 0.13, t: t, size: geo.size)
-                    blob(.cyan, phase: 2.1, speed: 0.10, t: t, size: geo.size)
-                    blob(.purple, phase: 4.2, speed: 0.12, t: t, size: geo.size)
-                    blob(.pink, phase: 5.4, speed: 0.09, t: t, size: geo.size)
+                    blob(LiveTheme.purple, phase: 0.0, speed: 0.13, t: t, size: geo.size)
+                    blob(LiveTheme.violet, phase: 2.0, speed: 0.10, t: t, size: geo.size)
+                    blob(Color(red: 0.36, green: 0.14, blue: 0.72), phase: 3.9, speed: 0.11, t: t, size: geo.size)
+                    blob(Color(red: 0.72, green: 0.45, blue: 0.98), phase: 5.3, speed: 0.09, t: t, size: geo.size)
                 }
                 .drawingGroup()   // compone las manchas en una sola pasada de GPU
             }
@@ -150,12 +142,12 @@ struct LiquidBackground: View {
     }
 
     private func blob(_ color: Color, phase: Double, speed: Double, t: Double, size: CGSize) -> some View {
-        let x = 0.5 + 0.38 * sin(t * speed + phase)
-        let y = 0.5 + 0.38 * cos(t * speed * 0.9 + phase * 1.3)
+        let x = 0.5 + 0.36 * sin(t * speed + phase)
+        let y = 0.5 + 0.36 * cos(t * speed * 0.9 + phase * 1.3)
         return Circle()
-            .fill(color.opacity(scheme == .dark ? 0.50 : 0.40))
+            .fill(color.opacity(scheme == .dark ? 0.42 : 0.34))
             .frame(width: size.width * 0.85, height: size.width * 0.85)
-            .blur(radius: 70)
+            .blur(radius: 75)
             .position(x: size.width * x, y: size.height * y)
     }
 }

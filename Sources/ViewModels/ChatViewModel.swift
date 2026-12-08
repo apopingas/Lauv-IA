@@ -28,6 +28,7 @@ final class ChatViewModel: ObservableObject {
     private var task: Task<Void, Never>?
     private var runID = UUID()
     private var deletedIDs = Set<UUID>()
+    private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
 
     // MARK: Conexión con SwiftData
 
@@ -259,9 +260,26 @@ final class ChatViewModel: ObservableObject {
         requestImage(settings: settings)
     }
 
+    private func beginBackgroundTask() {
+        endBackgroundTask()
+        backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "LauvAIGeneration") { [weak self] in
+            Task { @MainActor in
+                self?.endBackgroundTask()
+            }
+        }
+    }
+
+    private func endBackgroundTask() {
+        guard backgroundTaskID != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTaskID)
+        backgroundTaskID = .invalid
+    }
+
     private func requestImage(settings: SettingsStore) {
         guard let userMessage = messages.last, userMessage.role == .user else { return }
         save()
+        NotificationManager.shared.requestAuthorizationIfNeeded()
+        beginBackgroundTask()
 
         let config = settings.makeConfig(for: .gemini)
         let model = settings.resolvedImageModel
@@ -303,6 +321,7 @@ final class ChatViewModel: ObservableObject {
         isLoading = false
         isGeneratingImage = false
         task = nil
+        endBackgroundTask()
 
         if let result, !result.images.isEmpty,
            let index = messages.lastIndex(where: { $0.id == replyID }) {
@@ -310,6 +329,7 @@ final class ChatViewModel: ObservableObject {
             messages[index].text = result.text
             scrollTick &+= 1
             UINotificationFeedbackGenerator().notificationOccurred(.success)
+            NotificationManager.shared.notifyFinished(title: "Lauv AI", body: "Tu imagen ya está lista.")
             save()
             generateTitleIfNeeded(config: config)
             return
@@ -319,6 +339,7 @@ final class ChatViewModel: ObservableObject {
         if let result, !result.text.isEmpty {
             // El modelo contestó solo con texto (p. ej. explicando por qué no puede crear esa imagen).
             messages.append(ChatMessage(role: .assistant, text: result.text, routedProvider: routed))
+            NotificationManager.shared.notifyFinished(title: "Lauv AI", body: result.text)
         } else {
             let failure: Error = error ?? AIError.noImage
             messages.append(ChatMessage(role: .assistant, text: failure.localizedDescription, isError: true))
@@ -330,6 +351,7 @@ final class ChatViewModel: ObservableObject {
         task?.cancel()
         task = nil
         runID = UUID()
+        endBackgroundTask()
         let wasLoading = isLoading
         isLoading = false
         isGeneratingImage = false
@@ -343,6 +365,8 @@ final class ChatViewModel: ObservableObject {
 
     private func requestReply(settings: SettingsStore) {
         save()   // guarda ya el mensaje del usuario por si la app se cierra durante la respuesta
+        NotificationManager.shared.requestAuthorizationIfNeeded()
+        beginBackgroundTask()
 
         // Enrutamiento automático: archivos, imágenes y enlaces (web o YouTube) van siempre a Orion,
         // aunque el proveedor elegido sea otro.
@@ -371,7 +395,18 @@ final class ChatViewModel: ObservableObject {
                 }
 
                 var receivedFirstChunk = false
-                for try await delta in AIService.shared.stream(history: history, config: config, context: context) {
+                let stream = AIService.shared.stream(
+                    history: history,
+                    config: config,
+                    context: context,
+                    onSources: { [weak self] incoming in
+                        Task { @MainActor in
+                            guard let self, self.runID == myRun else { return }
+                            self.appendSources(incoming, to: replyID)
+                        }
+                    }
+                )
+                for try await delta in stream {
                     guard let self, self.runID == myRun else { return }
                     if !receivedFirstChunk {
                         receivedFirstChunk = true
@@ -396,11 +431,21 @@ final class ChatViewModel: ObservableObject {
         scrollTick &+= 1
     }
 
+    private func appendSources(_ incoming: [WebSource], to id: UUID) {
+        guard let index = messages.lastIndex(where: { $0.id == id }) else { return }
+        var existing = Set(messages[index].sources.map { $0.url })
+        for source in incoming where existing.insert(source.url).inserted {
+            messages[index].sources.append(source)
+        }
+    }
+
     private func finish(replyID: UUID, error: Error?, config: AIConfig) {
         isLoading = false
         task = nil
+        endBackgroundTask()
 
-        let hasText = messages.last(where: { $0.id == replyID })?.text.isEmpty == false
+        let replyText = messages.last(where: { $0.id == replyID })?.text ?? ""
+        let hasText = !replyText.isEmpty
 
         if let error {
             if !hasText { removeEmptyPlaceholder() }
@@ -410,6 +455,7 @@ final class ChatViewModel: ObservableObject {
             messages.append(ChatMessage(role: .assistant, text: AIError.emptyResponse.localizedDescription, isError: true))
         } else {
             UINotificationFeedbackGenerator().notificationOccurred(.success)
+            NotificationManager.shared.notifyFinished(title: "Lauv AI", body: replyText)
         }
         save()
         if error == nil && hasText { generateTitleIfNeeded(config: config) }

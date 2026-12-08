@@ -124,7 +124,12 @@ struct AIService: Sendable {
 
     /// Devuelve los fragmentos de texto según llegan (streaming).
     /// `context` añade enlaces de YouTube y texto de páginas web al último mensaje (solo Orion).
-    func stream(history: [ChatMessage], config: AIConfig, context: MessageContext = .empty) -> AsyncThrowingStream<String, Error> {
+    func stream(
+        history: [ChatMessage],
+        config: AIConfig,
+        context: MessageContext = .empty,
+        onSources: (@Sendable ([WebSource]) -> Void)? = nil
+    ) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
@@ -144,9 +149,15 @@ struct AIService: Sendable {
                     case .groq: format = .openAI
                     case .gemini: format = .gemini
                     }
-                    try await self.consume(request, format: format, config: config) { text in
-                        _ = continuation.yield(text)
-                    }
+                    try await self.consume(
+                        request,
+                        format: format,
+                        config: config,
+                        onText: { text in
+                            _ = continuation.yield(text)
+                        },
+                        onSources: onSources
+                    )
                     continuation.finish()
                 } catch {
                     continuation.finish(throwing: error)
@@ -559,7 +570,8 @@ struct AIService: Sendable {
         _ request: URLRequest,
         format: StreamFormat,
         config: AIConfig,
-        onText: @escaping (String) -> Void
+        onText: @escaping (String) -> Void,
+        onSources: (@Sendable ([WebSource]) -> Void)?
     ) async throws {
         do {
             let (bytes, response) = try await session.bytes(for: request)
@@ -590,6 +602,11 @@ struct AIService: Sendable {
                     let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
                 else { continue }
 
+                if format == .gemini, let onSources {
+                    let sources = Self.extractGroundingSources(from: json)
+                    if !sources.isEmpty { onSources(sources) }
+                }
+
                 if let text = try Self.extractStreamText(from: json, format: format), !text.isEmpty {
                     receivedText = true
                     onText(text)
@@ -600,6 +617,27 @@ struct AIService: Sendable {
             if error.code == .cancelled { throw CancellationError() }
             throw AIError.network(error)
         }
+    }
+
+    private static func extractGroundingSources(from json: [String: Any]) -> [WebSource] {
+        guard
+            let candidate = (json["candidates"] as? [[String: Any]])?.first,
+            let metadata = candidate["groundingMetadata"] as? [String: Any],
+            let chunks = metadata["groundingChunks"] as? [[String: Any]]
+        else { return [] }
+
+        var results: [WebSource] = []
+        var seen = Set<String>()
+        for chunk in chunks {
+            guard let web = chunk["web"] as? [String: Any],
+                  let uri = web["uri"] as? String, !uri.isEmpty,
+                  seen.insert(uri).inserted
+            else { continue }
+            let rawTitle = (web["title"] as? String)?.trimmed ?? ""
+            let title = rawTitle.isEmpty ? (URL(string: uri)?.host ?? "Fuente") : rawTitle
+            results.append(WebSource(title: title, url: uri))
+        }
+        return results
     }
 
     private static func extractStreamText(from json: [String: Any], format: StreamFormat) throws -> String? {

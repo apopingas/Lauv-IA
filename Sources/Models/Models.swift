@@ -96,6 +96,13 @@ enum ChatRole: String, Codable {
     case assistant
 }
 
+/// Fuente web devuelta por Google Search Grounding en Orion.
+struct WebSource: Identifiable, Equatable, Sendable, Codable {
+    var id: String { url }
+    let title: String
+    let url: String
+}
+
 struct ChatMessage: Identifiable, Equatable, Sendable, Codable {
     var id = UUID()
     let role: ChatRole
@@ -111,6 +118,8 @@ struct ChatMessage: Identifiable, Equatable, Sendable, Codable {
     var generatedImages: [GeneratedImage] = []
     /// Mensaje enviado en modo «Crear imagen» (permite reintentar con el mismo modo).
     var imageRequest = false
+    /// Fuentes web usadas por Orion cuando consulta Google en vivo.
+    var sources: [WebSource] = []
 
     init(
         role: ChatRole,
@@ -120,7 +129,8 @@ struct ChatMessage: Identifiable, Equatable, Sendable, Codable {
         files: [FileAttachment] = [],
         routedProvider: String? = nil,
         generatedImages: [GeneratedImage] = [],
-        imageRequest: Bool = false
+        imageRequest: Bool = false,
+        sources: [WebSource] = []
     ) {
         self.role = role
         self.text = text
@@ -130,6 +140,7 @@ struct ChatMessage: Identifiable, Equatable, Sendable, Codable {
         self.routedProvider = routedProvider
         self.generatedImages = generatedImages
         self.imageRequest = imageRequest
+        self.sources = sources
     }
 
     /// Respuesta del asistente todavía sin contenido (marcador mientras llega el texto o la imagen).
@@ -138,7 +149,7 @@ struct ChatMessage: Identifiable, Equatable, Sendable, Codable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, role, text, isError, images, files, routedProvider, generatedImages, imageRequest
+        case id, role, text, isError, images, files, routedProvider, generatedImages, imageRequest, sources
     }
 
     init(from decoder: Decoder) throws {
@@ -152,6 +163,7 @@ struct ChatMessage: Identifiable, Equatable, Sendable, Codable {
         routedProvider = try c.decodeIfPresent(String.self, forKey: .routedProvider)
         generatedImages = try c.decodeIfPresent([GeneratedImage].self, forKey: .generatedImages) ?? []
         imageRequest = try c.decodeIfPresent(Bool.self, forKey: .imageRequest) ?? false
+        sources = try c.decodeIfPresent([WebSource].self, forKey: .sources) ?? []
     }
 }
 

@@ -12,8 +12,8 @@ struct HeaderBlurBackdrop: View {
 
     private var baseColor: Color {
         scheme == .dark
-            ? Color(red: 0.015, green: 0.015, blue: 0.025)
-            : Color(red: 0.95, green: 0.95, blue: 0.97)
+            ? Color.black
+            : Color(red: 0.96, green: 0.96, blue: 0.98)
     }
 
     var body: some View {

@@ -685,7 +685,7 @@ struct ContentView: View {
                 .frame(width: 38, height: 38)
                 .background(
                     Circle().fill(LinearGradient(
-                        colors: chat.imageMode ? [.purple, .indigo] : [.blue, .indigo],
+                        colors: [LiveTheme.purple, LiveTheme.violet],
                         startPoint: .top,
                         endPoint: .bottom
                     ))

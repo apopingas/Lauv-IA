@@ -32,7 +32,7 @@ struct EmptyStateView: View {
                         .font(.subheadline.weight(.semibold))
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
-                        .glass(in: Capsule(), material: .regularMaterial, tint: .blue)
+                        .glass(in: Capsule(), material: .regularMaterial, tint: .purple)
                 }
                 .buttonStyle(.plain)
             }
