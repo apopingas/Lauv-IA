@@ -5,6 +5,7 @@ import UIKit
 
 struct MessageBubble: View, Equatable {
     let message: ChatMessage
+    var accent: Color = AIProvider.gemini.accentColor
     var onRetry: (() -> Void)? = nil
     var onEdit: (() -> Void)? = nil
     var onRegenerate: (() -> Void)? = nil
@@ -20,6 +21,7 @@ struct MessageBubble: View, Equatable {
     /// Solo se vuelve a dibujar si cambia el mensaje (evita redibujar todas las burbujas en cada fragmento del streaming).
     static func == (lhs: MessageBubble, rhs: MessageBubble) -> Bool {
         lhs.message == rhs.message
+            && lhs.accent == rhs.accent
             && (lhs.onRetry == nil) == (rhs.onRetry == nil)
             && (lhs.onEdit == nil) == (rhs.onEdit == nil)
             && (lhs.onRegenerate == nil) == (rhs.onRegenerate == nil)
@@ -106,7 +108,8 @@ struct MessageBubble: View, Equatable {
                         steps: message.steps,
                         thinking: message.thinking,
                         thinkingSeconds: message.thinkingSeconds,
-                        isStreaming: isStreaming
+                        isStreaming: isStreaming,
+                        accent: accent
                     )
                 }
                 if !message.generatedImages.isEmpty {
@@ -236,7 +239,7 @@ struct MessageBubble: View, Equatable {
                 systemImage: isSpeaking ? "stop.circle.fill" : "speaker.wave.2"
             )
             .font(.caption2.weight(.medium))
-            .foregroundStyle(isSpeaking ? LiveTheme.purple : Color.secondary)
+            .foregroundStyle(isSpeaking ? accent : Color.secondary)
             .contentTransition(.symbolEffect(.replace))
         }
         .buttonStyle(.plain)
@@ -345,6 +348,7 @@ struct AgentActivityView: View {
     let thinking: String
     let thinkingSeconds: Int
     let isStreaming: Bool
+    var accent: Color = AIProvider.gemini.accentColor
 
     @State private var expanded = false
     @State private var pulse = false
@@ -402,7 +406,7 @@ struct AgentActivityView: View {
             if isStreaming, let active = activeStep {
                 HStack(spacing: 8) {
                     Circle()
-                        .fill(LiveTheme.purple)
+                        .fill(accent)
                         .frame(width: 7, height: 7)
                         .scaleEffect(pulse ? 1.25 : 0.75)
                         .opacity(pulse ? 1 : 0.45)
@@ -423,7 +427,7 @@ struct AgentActivityView: View {
                                 HStack(spacing: 6) {
                                     Image(systemName: icon(for: step.kind))
                                         .font(.caption2)
-                                        .foregroundStyle(LiveTheme.purple)
+                                        .foregroundStyle(accent)
                                         .frame(width: 14)
                                     Text(step.title)
                                         .font(.caption)
@@ -445,7 +449,7 @@ struct AgentActivityView: View {
                 .padding(.vertical, 6)
                 .overlay(alignment: .leading) {
                     RoundedRectangle(cornerRadius: 2, style: .continuous)
-                        .fill(LiveTheme.purple.opacity(0.55))
+                        .fill(accent.opacity(0.6))
                         .frame(width: 2)
                 }
                 .transition(.opacity.combined(with: .move(edge: .top)))

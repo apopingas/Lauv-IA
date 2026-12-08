@@ -152,7 +152,7 @@ struct KeySetupWizard: View {
             HStack(spacing: 6) {
                 ForEach(providers.indices, id: \.self) { index in
                     Capsule()
-                        .fill(index <= step ? Color.blue : Color.primary.opacity(0.15))
+                        .fill(index <= step ? provider.accentColor : Color.primary.opacity(0.15))
                         .frame(height: 5)
                 }
             }

@@ -101,12 +101,68 @@ struct GlassCard<Content: View>: View {
     }
 }
 
+// MARK: - Tema dinámico por proveedor (NVIDIA verde, Orion azul, Groq blanco)
+
+extension AIProvider {
+    var accentColor: Color {
+        switch self {
+        case .nvidia: return Color(red: 118 / 255, green: 185 / 255, blue: 0 / 255)   // #76B900
+        case .gemini: return Color(red: 59 / 255, green: 130 / 255, blue: 246 / 255)  // #3B82F6
+        case .groq:   return Color.white
+        }
+    }
+
+    var secondaryAccent: Color {
+        switch self {
+        case .nvidia: return Color(red: 34 / 255, green: 197 / 255, blue: 94 / 255)   // #22C55E
+        case .gemini: return Color(red: 56 / 255, green: 189 / 255, blue: 248 / 255)  // #38BDF8
+        case .groq:   return Color(white: 0.82)
+        }
+    }
+
+    /// Color de icono/texto sobre botones rellenos con el color del proveedor.
+    var buttonForeground: Color {
+        switch self {
+        case .groq: return .black
+        case .nvidia, .gemini: return .white
+        }
+    }
+
+    /// Manchas de color para el fondo animado al iniciar un chat nuevo.
+    var welcomeBlobs: [Color] {
+        switch self {
+        case .nvidia:
+            return [
+                Color(red: 0.46, green: 0.73, blue: 0.00),
+                Color(red: 0.13, green: 0.77, blue: 0.37),
+                Color(red: 0.05, green: 0.45, blue: 0.22),
+                Color(red: 0.56, green: 0.90, blue: 0.24)
+            ]
+        case .gemini:
+            return [
+                Color(red: 0.23, green: 0.51, blue: 0.96),
+                Color(red: 0.22, green: 0.74, blue: 0.97),
+                Color(red: 0.12, green: 0.26, blue: 0.72),
+                Color(red: 0.46, green: 0.73, blue: 1.00)
+            ]
+        case .groq:
+            return [
+                Color.white,
+                Color(white: 0.76),
+                Color(white: 0.52),
+                Color(white: 0.90)
+            ]
+        }
+    }
+}
+
 // MARK: - Fondo
 
-/// `calm == false`: manchas moradas animadas (pantalla de bienvenida / nuevo chat).
+/// `calm == false`: manchas animadas con el color del proveedor activo (pantalla de bienvenida / nuevo chat).
 /// `calm == true`: negro puro OLED en modo oscuro (chat activo y ajustes).
 struct LiquidBackground: View {
     var calm = false
+    var provider: AIProvider = .gemini
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -118,6 +174,7 @@ struct LiquidBackground: View {
             }
         }
         .animation(.easeInOut(duration: 0.7), value: calm)
+        .animation(.easeInOut(duration: 0.55), value: provider)
     }
 
     private var calmBase: some View {
@@ -127,14 +184,15 @@ struct LiquidBackground: View {
     }
 
     private var colorful: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 24.0)) { context in
+        let colors = provider.welcomeBlobs
+        return TimelineView(.animation(minimumInterval: 1.0 / 24.0)) { context in
             let t = reduceMotion ? 0 : context.date.timeIntervalSinceReferenceDate
             GeometryReader { geo in
                 ZStack {
-                    blob(LiveTheme.purple, phase: 0.0, speed: 0.13, t: t, size: geo.size)
-                    blob(LiveTheme.violet, phase: 2.0, speed: 0.10, t: t, size: geo.size)
-                    blob(Color(red: 0.36, green: 0.14, blue: 0.72), phase: 3.9, speed: 0.11, t: t, size: geo.size)
-                    blob(Color(red: 0.72, green: 0.45, blue: 0.98), phase: 5.3, speed: 0.09, t: t, size: geo.size)
+                    blob(colors[0], phase: 0.0, speed: 0.13, t: t, size: geo.size)
+                    blob(colors[1], phase: 2.0, speed: 0.10, t: t, size: geo.size)
+                    blob(colors[2], phase: 3.9, speed: 0.11, t: t, size: geo.size)
+                    blob(colors[3], phase: 5.3, speed: 0.09, t: t, size: geo.size)
                 }
                 .drawingGroup()   // compone las manchas en una sola pasada de GPU
             }
@@ -144,8 +202,9 @@ struct LiquidBackground: View {
     private func blob(_ color: Color, phase: Double, speed: Double, t: Double, size: CGSize) -> some View {
         let x = 0.5 + 0.36 * sin(t * speed + phase)
         let y = 0.5 + 0.36 * cos(t * speed * 0.9 + phase * 1.3)
+        let baseOpacity: Double = provider == .groq ? (scheme == .dark ? 0.24 : 0.22) : (scheme == .dark ? 0.42 : 0.34)
         return Circle()
-            .fill(color.opacity(scheme == .dark ? 0.42 : 0.34))
+            .fill(color.opacity(baseOpacity))
             .frame(width: size.width * 0.85, height: size.width * 0.85)
             .blur(radius: 75)
             .position(x: size.width * x, y: size.height * y)

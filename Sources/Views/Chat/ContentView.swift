@@ -158,7 +158,7 @@ struct ContentView: View {
 
     private var chatLayer: some View {
         ZStack {
-            LiquidBackground(calm: !chat.messages.isEmpty).ignoresSafeArea()
+            LiquidBackground(calm: !chat.messages.isEmpty, provider: settings.provider).ignoresSafeArea()
             messagesList
         }
         // Desenfoque progresivo bajo la cabecera (la cabecera, como safeAreaInset, queda por encima).
@@ -328,17 +328,23 @@ struct ContentView: View {
             HStack(spacing: 5) {
                 Image(systemName: settings.provider.symbol)
                     .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(settings.provider.accentColor)
                 Text(settings.provider.displayName)
                     .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary.opacity(0.9))
                 Image(systemName: "chevron.up.chevron.down")
                     .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.secondary)
             }
-            .foregroundStyle(.secondary)
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            .background(Color.primary.opacity(0.08), in: Capsule())
+            .background(settings.provider.accentColor.opacity(settings.provider == .groq ? 0.12 : 0.16), in: Capsule())
+            .overlay {
+                Capsule().strokeBorder(settings.provider.accentColor.opacity(0.32), lineWidth: 0.5)
+            }
             .fixedSize(horizontal: true, vertical: false)
         }
+        .animation(.easeInOut(duration: 0.25), value: settings.provider)
         .accessibilityLabel("Elegir proveedor y modelo")
     }
 
@@ -350,7 +356,7 @@ struct ContentView: View {
                 LazyVStack(spacing: 12) {
                     if chat.messages.isEmpty {
                         EmptyStateView(
-                            providerName: settings.provider.displayName,
+                            provider: settings.provider,
                             needsKey: settings.makeConfig().apiKey.trimmed.isEmpty,
                             openSettings: { showSettings = true }
                         )
@@ -363,6 +369,7 @@ struct ContentView: View {
                             let streamingThis = chat.isLoading && message.id == chat.messages.last?.id
                             MessageBubble(
                                 message: message,
+                                accent: settings.provider.accentColor,
                                 onRetry: retryAction(for: message),
                                 onEdit: editAction(for: message),
                                 onRegenerate: regenerateAction(for: message),
@@ -674,17 +681,18 @@ struct ContentView: View {
         } label: {
             Image(systemName: "waveform")
                 .font(.system(size: 16, weight: .bold))
-                .foregroundStyle(.white)
+                .foregroundStyle(settings.provider.buttonForeground)
                 .frame(width: 38, height: 38)
                 .background(
                     Circle().fill(LinearGradient(
-                        colors: [LiveTheme.purple, LiveTheme.violet],
+                        colors: [settings.provider.accentColor, settings.provider.secondaryAccent],
                         startPoint: .top,
                         endPoint: .bottom
                     ))
                 )
-                .shadow(color: LiveTheme.violet.opacity(0.6), radius: 8)
+                .shadow(color: settings.provider.accentColor.opacity(0.45), radius: 8)
         }
+        .animation(.easeInOut(duration: 0.25), value: settings.provider)
         .accessibilityLabel("Conversar por voz con Orión")
     }
 
@@ -699,11 +707,11 @@ struct ContentView: View {
         } label: {
             Image(systemName: chat.isLoading ? "stop.fill" : "arrow.up")
                 .font(.system(size: 16, weight: .bold))
-                .foregroundStyle(.white)
+                .foregroundStyle(settings.provider.buttonForeground)
                 .frame(width: 38, height: 38)
                 .background(
                     Circle().fill(LinearGradient(
-                        colors: [LiveTheme.purple, LiveTheme.violet],
+                        colors: [settings.provider.accentColor, settings.provider.secondaryAccent],
                         startPoint: .top,
                         endPoint: .bottom
                     ))
@@ -712,6 +720,7 @@ struct ContentView: View {
         }
         .disabled(!chat.isLoading && !canSend)
         .opacity(chat.isLoading || canSend ? 1 : 0.45)
+        .animation(.easeInOut(duration: 0.25), value: settings.provider)
         .accessibilityLabel(chat.isLoading ? "Detener" : "Enviar")
     }
 

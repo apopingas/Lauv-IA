@@ -52,7 +52,7 @@ struct SettingsView: View {
                                     .frame(maxWidth: .infinity)
                                     .padding(.horizontal, 16)
                                     .padding(.vertical, 11)
-                                    .glass(in: Capsule(), material: .regularMaterial, tint: .purple)
+                                    .glass(in: Capsule(), material: .regularMaterial, tint: settings.provider == .groq ? nil : settings.provider.accentColor)
                             }
                             .buttonStyle(.plain)
                         }
@@ -108,7 +108,7 @@ struct SettingsView: View {
                                         .font(.subheadline.weight(.semibold))
                                         .frame(maxWidth: .infinity)
                                         .padding(.vertical, 10)
-                                        .glass(in: Capsule(), material: .regularMaterial, tint: .purple)
+                                        .glass(in: Capsule(), material: .regularMaterial, tint: settings.provider == .groq ? nil : settings.provider.accentColor)
                                 }
                                 .buttonStyle(.plain)
 

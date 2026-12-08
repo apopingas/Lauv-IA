@@ -11,6 +11,7 @@ struct LauvAIApp: App {
             ContentView()
                 .environmentObject(settings)
                 .environmentObject(chat)
+                .tint(settings.provider.accentColor)
         }
         .modelContainer(for: Conversation.self)
     }
