@@ -128,6 +128,7 @@ struct AIService: Sendable {
         history: [ChatMessage],
         config: AIConfig,
         context: MessageContext = .empty,
+        onThinking: (@Sendable (String) -> Void)? = nil,
         onSources: (@Sendable ([WebSource]) -> Void)? = nil
     ) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
@@ -156,6 +157,7 @@ struct AIService: Sendable {
                         onText: { text in
                             _ = continuation.yield(text)
                         },
+                        onThinking: onThinking,
                         onSources: onSources
                     )
                     continuation.finish()
@@ -574,6 +576,7 @@ struct AIService: Sendable {
         format: StreamFormat,
         config: AIConfig,
         onText: @escaping (String) -> Void,
+        onThinking: (@Sendable (String) -> Void)?,
         onSources: (@Sendable ([WebSource]) -> Void)?
     ) async throws {
         do {
@@ -595,6 +598,8 @@ struct AIService: Sendable {
             }
 
             var receivedText = false
+            var splitter = ThinkTagSplitter()
+
             for try await line in bytes.lines {
                 try Task.checkCancellation()
                 guard line.hasPrefix("data:") else { continue }   // ignora "event:" y comentarios
@@ -610,11 +615,31 @@ struct AIService: Sendable {
                     if !sources.isEmpty { onSources(sources) }
                 }
 
-                if let text = try Self.extractStreamText(from: json, format: format), !text.isEmpty {
-                    receivedText = true
-                    onText(text)
+                let delta = try Self.extractStreamDelta(from: json, format: format)
+                if let thought = delta.thinking, !thought.isEmpty {
+                    onThinking?(thought)
+                }
+                if let rawText = delta.text, !rawText.isEmpty {
+                    let parts = splitter.push(rawText)
+                    if !parts.thinking.isEmpty {
+                        onThinking?(parts.thinking)
+                    }
+                    if !parts.text.isEmpty {
+                        receivedText = true
+                        onText(parts.text)
+                    }
                 }
             }
+
+            let remainder = splitter.finish()
+            if !remainder.thinking.isEmpty {
+                onThinking?(remainder.thinking)
+            }
+            if !remainder.text.isEmpty {
+                receivedText = true
+                onText(remainder.text)
+            }
+
             if !receivedText { throw AIError.emptyResponse }
         } catch let error as URLError {
             if error.code == .cancelled { throw CancellationError() }
@@ -643,15 +668,17 @@ struct AIService: Sendable {
         return results
     }
 
-    private static func extractStreamText(from json: [String: Any], format: StreamFormat) throws -> String? {
+    private static func extractStreamDelta(from json: [String: Any], format: StreamFormat) throws -> (text: String?, thinking: String?) {
         switch format {
         case .openAI:
             if let error = json["error"] { throw AIError.provider(message(from: error)) }
             guard
                 let choices = json["choices"] as? [[String: Any]],
                 let delta = choices.first?["delta"] as? [String: Any]
-            else { return nil }
-            return delta["content"] as? String
+            else { return (nil, nil) }
+            let thinking = (delta["reasoning_content"] as? String) ?? (delta["reasoning"] as? String)
+            let content = delta["content"] as? String
+            return (content, thinking)
 
         case .gemini:
             if let error = json["error"] { throw AIError.provider(message(from: error)) }
@@ -659,15 +686,63 @@ struct AIService: Sendable {
                let reason = feedback["blockReason"] as? String {
                 throw AIError.blocked(reason)
             }
-            guard let candidate = (json["candidates"] as? [[String: Any]])?.first else { return nil }
+            guard let candidate = (json["candidates"] as? [[String: Any]])?.first else { return (nil, nil) }
             let parts = ((candidate["content"] as? [String: Any])?["parts"] as? [[String: Any]]) ?? []
-            let text = parts.compactMap { $0["text"] as? String }.joined()
-            if text.isEmpty,
+            var text = ""
+            var thinking = ""
+            for part in parts {
+                guard let piece = part["text"] as? String else { continue }
+                if part["thought"] as? Bool == true {
+                    thinking += piece
+                } else {
+                    text += piece
+                }
+            }
+            if text.isEmpty && thinking.isEmpty,
                let finish = candidate["finishReason"] as? String,
                finish != "STOP", finish != "MAX_TOKENS" {
                 throw AIError.blocked(finish)
             }
-            return text
+            return (text.isEmpty ? nil : text, thinking.isEmpty ? nil : thinking)
+        }
+    }
+
+    /// Separa bloques `<think>...</think>` que algunos modelos (p. ej. DeepSeek R1 en NVIDIA NIM)
+    /// envían mezclados dentro de `delta.content`.
+    private struct ThinkTagSplitter {
+        private var inThink = false
+        private var buffer = ""
+
+        mutating func push(_ chunk: String) -> (text: String, thinking: String) {
+            buffer += chunk
+            var outText = ""
+            var outThink = ""
+
+            while !buffer.isEmpty {
+                let tag = inThink ? "</think>" : "<think>"
+                if let range = buffer.range(of: tag) {
+                    let before = String(buffer[..<range.lowerBound])
+                    if inThink { outThink += before } else { outText += before }
+                    buffer.removeSubrange(..<range.upperBound)
+                    inThink.toggle()
+                } else {
+                    // Conservar los últimos caracteres por si la etiqueta llega partida entre fragmentos.
+                    let keep = tag.count - 1
+                    guard buffer.count > keep else { break }
+                    let cutIndex = buffer.index(buffer.endIndex, offsetBy: -keep)
+                    let safe = String(buffer[..<cutIndex])
+                    if inThink { outThink += safe } else { outText += safe }
+                    buffer.removeSubrange(..<cutIndex)
+                    break
+                }
+            }
+            return (outText, outThink)
+        }
+
+        mutating func finish() -> (text: String, thinking: String) {
+            let rest = buffer
+            buffer = ""
+            return inThink ? ("", rest) : (rest, "")
         }
     }
 

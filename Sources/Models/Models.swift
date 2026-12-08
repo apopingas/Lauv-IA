@@ -117,6 +117,24 @@ struct WebSource: Identifiable, Equatable, Sendable, Codable {
     let url: String
 }
 
+/// Paso de actividad del agente mostrado en vivo estilo Antigravity / Codex / OpenCode.
+struct AgentStep: Identifiable, Equatable, Sendable, Codable {
+    enum Kind: String, Codable, Sendable {
+        case thinking
+        case webRead
+        case webSearch
+        case files
+        case writing
+        case image
+    }
+
+    var id = UUID()
+    var kind: Kind
+    var title: String
+    var detail: String? = nil
+    var isDone: Bool = false
+}
+
 struct ChatMessage: Identifiable, Equatable, Sendable, Codable {
     var id = UUID()
     let role: ChatRole
@@ -134,6 +152,12 @@ struct ChatMessage: Identifiable, Equatable, Sendable, Codable {
     var imageRequest = false
     /// Fuentes web usadas por Orion cuando consulta Google en vivo.
     var sources: [WebSource] = []
+    /// Razonamiento interno del modelo (DeepSeek R1, modelos de pensamiento de NVIDIA / Gemini).
+    var thinking: String = ""
+    /// Estados / pasos ejecutados por el agente durante la generación.
+    var steps: [AgentStep] = []
+    /// Segundos que tardó el razonamiento.
+    var thinkingSeconds: Int = 0
 
     init(
         role: ChatRole,
@@ -144,7 +168,10 @@ struct ChatMessage: Identifiable, Equatable, Sendable, Codable {
         routedProvider: String? = nil,
         generatedImages: [GeneratedImage] = [],
         imageRequest: Bool = false,
-        sources: [WebSource] = []
+        sources: [WebSource] = [],
+        thinking: String = "",
+        steps: [AgentStep] = [],
+        thinkingSeconds: Int = 0
     ) {
         self.role = role
         self.text = text
@@ -155,15 +182,18 @@ struct ChatMessage: Identifiable, Equatable, Sendable, Codable {
         self.generatedImages = generatedImages
         self.imageRequest = imageRequest
         self.sources = sources
+        self.thinking = thinking
+        self.steps = steps
+        self.thinkingSeconds = thinkingSeconds
     }
 
-    /// Respuesta del asistente todavía sin contenido (marcador mientras llega el texto o la imagen).
+    /// Respuesta del asistente todavía sin contenido ni actividad visible.
     var isBlankAssistant: Bool {
-        role == .assistant && !isError && text.isEmpty && generatedImages.isEmpty
+        role == .assistant && !isError && text.isEmpty && generatedImages.isEmpty && thinking.isEmpty && steps.isEmpty
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, role, text, isError, images, files, routedProvider, generatedImages, imageRequest, sources
+        case id, role, text, isError, images, files, routedProvider, generatedImages, imageRequest, sources, thinking, steps, thinkingSeconds
     }
 
     init(from decoder: Decoder) throws {
@@ -178,6 +208,9 @@ struct ChatMessage: Identifiable, Equatable, Sendable, Codable {
         generatedImages = try c.decodeIfPresent([GeneratedImage].self, forKey: .generatedImages) ?? []
         imageRequest = try c.decodeIfPresent(Bool.self, forKey: .imageRequest) ?? false
         sources = try c.decodeIfPresent([WebSource].self, forKey: .sources) ?? []
+        thinking = try c.decodeIfPresent(String.self, forKey: .thinking) ?? ""
+        steps = try c.decodeIfPresent([AgentStep].self, forKey: .steps) ?? []
+        thinkingSeconds = try c.decodeIfPresent(Int.self, forKey: .thinkingSeconds) ?? 0
     }
 }
 

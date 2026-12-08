@@ -288,7 +288,11 @@ final class ChatViewModel: ObservableObject {
         let prompt = userMessage.text
         let references = userMessage.images
 
-        let placeholder = ChatMessage(role: .assistant, text: "", routedProvider: routed)
+        let engineName = preferGemini ? AIProvider.gemini.displayName : "Pollinations AI"
+        let initialSteps = [
+            AgentStep(kind: .image, title: "Creando imagen con \(engineName)…", isDone: false)
+        ]
+        let placeholder = ChatMessage(role: .assistant, text: "", routedProvider: routed, steps: initialSteps)
         let replyID = placeholder.id
         messages.append(placeholder)
 
@@ -327,6 +331,7 @@ final class ChatViewModel: ObservableObject {
            let index = messages.lastIndex(where: { $0.id == replyID }) {
             messages[index].generatedImages = result.images.map { GeneratedImage(data: $0) }
             messages[index].text = result.text
+            messages[index].steps = [AgentStep(kind: .image, title: "Imagen generada", isDone: true)]
             scrollTick &+= 1
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             NotificationManager.shared.notifyFinished(title: "Lauv AI", body: "Tu imagen ya está lista.")
@@ -335,7 +340,7 @@ final class ChatViewModel: ObservableObject {
             return
         }
 
-        removeEmptyPlaceholder()
+        removeEmptyPlaceholder(id: replyID)
         if let result, !result.text.isEmpty {
             // El modelo contestó solo con texto (p. ej. explicando por qué no puede crear esa imagen).
             messages.append(ChatMessage(role: .assistant, text: result.text, routedProvider: routed))
@@ -356,6 +361,7 @@ final class ChatViewModel: ObservableObject {
         isLoading = false
         isGeneratingImage = false
         if wasLoading {
+            finalizeStepsForLastMessage()
             removeEmptyPlaceholder()
             save()
         }
@@ -377,14 +383,38 @@ final class ChatViewModel: ObservableObject {
         let routedProvider: String? = (needsGemini && selected.provider != .gemini) ? AIProvider.gemini.rawValue : nil
         let links = needsGemini ? LinkParser.links(in: lastUser?.text ?? "") : []
 
+        var initialSteps: [AgentStep] = []
+        let attachmentCount = (lastUser?.files.count ?? 0) + (lastUser?.images.count ?? 0)
+        if attachmentCount > 0 {
+            initialSteps.append(AgentStep(
+                kind: .files,
+                title: attachmentCount == 1 ? "1 adjunto leído" : "\(attachmentCount) adjuntos leídos",
+                isDone: true
+            ))
+        }
+        if !links.isEmpty {
+            initialSteps.append(AgentStep(
+                kind: .webRead,
+                title: links.count == 1 ? "Leyendo enlace web…" : "Leyendo \(links.count) enlaces…",
+                isDone: false
+            ))
+        } else {
+            initialSteps.append(AgentStep(
+                kind: .thinking,
+                title: "Conectando con \(config.provider.displayName)…",
+                isDone: false
+            ))
+        }
+
         let history = messages
-        let placeholder = ChatMessage(role: .assistant, text: "", routedProvider: routedProvider)
+        let placeholder = ChatMessage(role: .assistant, text: "", routedProvider: routedProvider, steps: initialSteps)
         let replyID = placeholder.id
         messages.append(placeholder)
 
         let myRun = UUID()
         runID = myRun
         isLoading = true
+        let startedAt = Date()
 
         task = Task { [weak self] in
             do {
@@ -392,6 +422,9 @@ final class ChatViewModel: ObservableObject {
                 var context = MessageContext.empty
                 if !links.isEmpty {
                     context = await WebContentLoader.load(links: links)
+                    guard let self, self.runID == myRun else { return }
+                    self.completeStep(.webRead, title: links.count == 1 ? "Enlace leído" : "\(links.count) enlaces leídos", on: replyID)
+                    self.upsertStep(.thinking, title: "Pensando con \(config.provider.displayName)…", isDone: false, on: replyID)
                 }
 
                 var receivedFirstChunk = false
@@ -399,6 +432,12 @@ final class ChatViewModel: ObservableObject {
                     history: history,
                     config: config,
                     context: context,
+                    onThinking: { [weak self] thought in
+                        Task { @MainActor in
+                            guard let self, self.runID == myRun else { return }
+                            self.appendThinking(thought, startedAt: startedAt, to: replyID)
+                        }
+                    },
                     onSources: { [weak self] incoming in
                         Task { @MainActor in
                             guard let self, self.runID == myRun else { return }
@@ -411,6 +450,8 @@ final class ChatViewModel: ObservableObject {
                     if !receivedFirstChunk {
                         receivedFirstChunk = true
                         Haptics.firstChunk()
+                        self.markThinkingDone(startedAt: startedAt, on: replyID)
+                        self.upsertStep(.writing, title: "Escribiendo respuesta…", isDone: false, on: replyID)
                     }
                     self.append(delta, to: replyID)
                 }
@@ -431,11 +472,65 @@ final class ChatViewModel: ObservableObject {
         scrollTick &+= 1
     }
 
+    private func appendThinking(_ chunk: String, startedAt: Date, to id: UUID) {
+        guard let index = messages.lastIndex(where: { $0.id == id }) else { return }
+        messages[index].thinking += chunk
+        let secs = max(1, Int(Date().timeIntervalSince(startedAt)))
+        messages[index].thinkingSeconds = secs
+        upsertStep(.thinking, title: "Razonando (\(secs)s)…", isDone: false, on: id)
+    }
+
+    private func markThinkingDone(startedAt: Date, on id: UUID) {
+        guard let index = messages.lastIndex(where: { $0.id == id }) else { return }
+        if !messages[index].thinking.trimmed.isEmpty {
+            let secs = max(1, Int(Date().timeIntervalSince(startedAt)))
+            messages[index].thinkingSeconds = secs
+            completeStep(.thinking, title: "Pensamiento (\(secs)s)", on: id)
+        } else {
+            // Si el modelo no envió razonamiento interno, quitar el paso transitorio de conexión.
+            messages[index].steps.removeAll { $0.kind == .thinking }
+        }
+    }
+
+    private func upsertStep(_ kind: AgentStep.Kind, title: String, isDone: Bool, on id: UUID) {
+        guard let index = messages.lastIndex(where: { $0.id == id }) else { return }
+        if let stepIndex = messages[index].steps.lastIndex(where: { $0.kind == kind }) {
+            messages[index].steps[stepIndex].title = title
+            messages[index].steps[stepIndex].isDone = isDone
+        } else {
+            messages[index].steps.append(AgentStep(kind: kind, title: title, isDone: isDone))
+        }
+    }
+
+    private func completeStep(_ kind: AgentStep.Kind, title: String, on id: UUID) {
+        upsertStep(kind, title: title, isDone: true, on: id)
+    }
+
+    private func finalizeSteps(on id: UUID) {
+        guard let index = messages.lastIndex(where: { $0.id == id }) else { return }
+        messages[index].steps.removeAll { $0.kind == .writing }
+        if messages[index].thinking.trimmed.isEmpty {
+            messages[index].steps.removeAll { $0.kind == .thinking }
+        }
+        for i in messages[index].steps.indices {
+            messages[index].steps[i].isDone = true
+        }
+    }
+
+    private func finalizeStepsForLastMessage() {
+        guard let last = messages.last, last.role == .assistant else { return }
+        finalizeSteps(on: last.id)
+    }
+
     private func appendSources(_ incoming: [WebSource], to id: UUID) {
         guard let index = messages.lastIndex(where: { $0.id == id }) else { return }
         var existing = Set(messages[index].sources.map { $0.url })
         for source in incoming where existing.insert(source.url).inserted {
             messages[index].sources.append(source)
+        }
+        let count = messages[index].sources.count
+        if count > 0 {
+            completeStep(.webSearch, title: "Búsqueda web (\(count))", on: id)
         }
     }
 
@@ -443,15 +538,16 @@ final class ChatViewModel: ObservableObject {
         isLoading = false
         task = nil
         endBackgroundTask()
+        finalizeSteps(on: replyID)
 
         let replyText = messages.last(where: { $0.id == replyID })?.text ?? ""
         let hasText = !replyText.isEmpty
 
         if let error {
-            if !hasText { removeEmptyPlaceholder() }
+            if !hasText { removeEmptyPlaceholder(id: replyID) }
             messages.append(ChatMessage(role: .assistant, text: error.localizedDescription, isError: true))
         } else if !hasText {
-            removeEmptyPlaceholder()
+            removeEmptyPlaceholder(id: replyID)
             messages.append(ChatMessage(role: .assistant, text: AIError.emptyResponse.localizedDescription, isError: true))
         } else {
             UINotificationFeedbackGenerator().notificationOccurred(.success)
@@ -461,7 +557,12 @@ final class ChatViewModel: ObservableObject {
         if error == nil && hasText { generateTitleIfNeeded(config: config) }
     }
 
-    private func removeEmptyPlaceholder() {
+    private func removeEmptyPlaceholder(id: UUID? = nil) {
+        if let id, let index = messages.lastIndex(where: { $0.id == id }),
+           messages[index].text.isEmpty && messages[index].generatedImages.isEmpty {
+            messages.remove(at: index)
+            return
+        }
         if let last = messages.last, last.isBlankAssistant {
             messages.removeLast()
         }

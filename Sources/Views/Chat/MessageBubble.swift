@@ -101,6 +101,14 @@ struct MessageBubble: View, Equatable {
         } else {
             // Respuesta de la IA sin fondo: se integra directamente sobre el negro puro con texto blanco.
             VStack(alignment: .leading, spacing: 10) {
+                if !message.steps.isEmpty || !message.thinking.isEmpty {
+                    AgentActivityView(
+                        steps: message.steps,
+                        thinking: message.thinking,
+                        thinkingSeconds: message.thinkingSeconds,
+                        isStreaming: isStreaming
+                    )
+                }
                 if !message.generatedImages.isEmpty {
                     GeneratedImagesView(images: message.generatedImages)
                 }
@@ -327,5 +335,133 @@ struct ThinkingBubble: View {
         }
         .onAppear { animating = true }
         .accessibilityLabel(label)
+    }
+}
+
+// MARK: - Actividad del agente (estilo Antigravity / Codex / OpenCode)
+
+struct AgentActivityView: View {
+    let steps: [AgentStep]
+    let thinking: String
+    let thinkingSeconds: Int
+    let isStreaming: Bool
+
+    @State private var expanded = false
+    @State private var pulse = false
+
+    private var completedSteps: [AgentStep] {
+        steps.filter { $0.isDone }
+    }
+
+    private var activeStep: AgentStep? {
+        steps.last(where: { !$0.isDone })
+    }
+
+    private var hasThinking: Bool {
+        !thinking.trimmed.isEmpty
+    }
+
+    private var summaryTitle: String {
+        if !completedSteps.isEmpty {
+            return completedSteps.map { $0.title }.joined(separator: ", ")
+        }
+        if hasThinking {
+            return thinkingSeconds > 0 ? "Pensamiento (\(thinkingSeconds)s)" : "1 Pensamiento"
+        }
+        return ""
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            // Línea compacta estilo «Usó Pensamiento (4s), Búsqueda web ›»
+            if !summaryTitle.isEmpty {
+                Button {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                        expanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Text("Usó")
+                            .foregroundStyle(.secondary)
+                        Text(summaryTitle)
+                            .fontWeight(.medium)
+                            .foregroundStyle(.primary.opacity(0.88))
+                            .lineLimit(1)
+                        if hasThinking || completedSteps.count > 1 {
+                            Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .font(.footnote)
+                }
+                .buttonStyle(.plain)
+            }
+
+            // Estado activo en vivo (estilo «Razonando (3s)…» / «Trabajando…»)
+            if isStreaming, let active = activeStep {
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(LiveTheme.purple)
+                        .frame(width: 7, height: 7)
+                        .scaleEffect(pulse ? 1.25 : 0.75)
+                        .opacity(pulse ? 1 : 0.45)
+                        .animation(.easeInOut(duration: 0.75).repeatForever(autoreverses: true), value: pulse)
+                    Text(active.title)
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.primary.opacity(0.85))
+                }
+                .onAppear { pulse = true }
+            }
+
+            // Vista previa en vivo del razonamiento (mientras razona) o contenido expandido completo
+            if (isStreaming && activeStep?.kind == .thinking && hasThinking) || expanded {
+                VStack(alignment: .leading, spacing: 8) {
+                    if expanded && completedSteps.count > 1 {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(completedSteps) { step in
+                                HStack(spacing: 6) {
+                                    Image(systemName: icon(for: step.kind))
+                                        .font(.caption2)
+                                        .foregroundStyle(LiveTheme.purple)
+                                        .frame(width: 14)
+                                    Text(step.title)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+
+                    if hasThinking {
+                        Text(thinking.trimmed)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(expanded ? nil : 4)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .padding(.leading, 10)
+                .padding(.vertical, 6)
+                .overlay(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 2, style: .continuous)
+                        .fill(LiveTheme.purple.opacity(0.55))
+                        .frame(width: 2)
+                }
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .padding(.bottom, 2)
+    }
+
+    private func icon(for kind: AgentStep.Kind) -> String {
+        switch kind {
+        case .thinking: return "brain"
+        case .webRead: return "link"
+        case .webSearch: return "globe"
+        case .files: return "paperclip"
+        case .writing: return "text.cursor"
+        case .image: return "wand.and.stars"
+        }
     }
 }
