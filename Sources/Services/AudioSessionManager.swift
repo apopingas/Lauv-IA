@@ -1,14 +1,12 @@
 import Foundation
 import AVFoundation
 
-/// Base para la futura conversación de voz en tiempo real (WebSocket / WebRTC).
+/// Gestiona la sesión de audio para la conversación de voz en tiempo real (`GeminiLiveService`).
 ///
-/// Para que la llamada siga activa con la app minimizada hacen falta tres cosas, ya preparadas:
-///  1. `UIBackgroundModes = audio` en Info.plist.
+/// Para que la llamada siga activa con la app minimizada se combinan tres piezas:
+///  1. `UIBackgroundModes = audio` en `Info.plist`.
 ///  2. `AVAudioSession` en categoría `.playAndRecord` (este gestor).
-///  3. Un `AVAudioEngine` activo (captura + reproducción) mientras dure la llamada.
-///
-/// Aún no está conectado a ninguna pantalla: se usará en la fase de voz en tiempo real.
+///  3. Un `AVAudioEngine` activo (captura + reproducción) en `GeminiLiveService`.
 final class AudioSessionManager {
     static let shared = AudioSessionManager()
 

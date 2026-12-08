@@ -1,16 +1,19 @@
 import SwiftUI
 
-/// Colores Morado Neón de la llamada en vivo (también usados por el botón de voz del chat).
+/// Paleta cósmica de la llamada en vivo (también usada por el botón de voz del chat).
 enum LiveTheme {
-    static let violet = Color(red: 139 / 255, green: 92 / 255, blue: 246 / 255)  // #8B5CF6
-    static let purple = Color(red: 168 / 255, green: 85 / 255, blue: 247 / 255)  // #A855F7
-    static let background = Color(red: 0.027, green: 0.016, blue: 0.063)
+    static let violet = Color(red: 139 / 255, green: 92 / 255, blue: 246 / 255)   // #8B5CF6
+    static let purple = Color(red: 168 / 255, green: 85 / 255, blue: 247 / 255)   // #A855F7
+    static let indigo = Color(red: 79 / 255, green: 70 / 255, blue: 229 / 255)    // #4F46E5
+    static let lavender = Color(red: 216 / 255, green: 180 / 255, blue: 254 / 255) // #D8B4FE
+    static let cyan = Color(red: 56 / 255, green: 189 / 255, blue: 248 / 255)     // #38BDF8
+    static let magenta = Color(red: 232 / 255, green: 121 / 255, blue: 249 / 255) // #E879F9
+    static let background = Color(red: 0.024, green: 0.014, blue: 0.058)
 }
 
 struct GeminiLiveView: View {
     @Environment(\.dismiss) private var dismiss
     @StateObject private var service = GeminiLiveService()
-    @State private var breathe = false
 
     private var isActiveCall: Bool {
         service.state == .listening || service.state == .speaking
@@ -25,26 +28,39 @@ struct GeminiLiveView: View {
         }
     }
 
+    private var statusDotColor: Color {
+        if service.isMuted { return .orange }
+        switch service.state {
+        case .speaking: return LiveTheme.magenta
+        case .listening: return LiveTheme.cyan
+        case .connecting, .idle: return LiveTheme.lavender
+        case .failed: return .red
+        }
+    }
+
     var body: some View {
         ZStack {
             background
 
             VStack(spacing: 0) {
-                Text("Orión")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.85))
-                    .padding(.top, 24)
+                headerPill
+                    .padding(.top, 20)
 
                 Spacer(minLength: 0)
 
                 if service.missingAPIKey {
                     missingKeyContent
                 } else {
-                    orb
+                    OrionLiveOrb(
+                        state: service.state,
+                        audioLevel: service.audioLevel,
+                        isMuted: service.isMuted
+                    )
+
                     Text(statusText)
                         .font(.system(size: 20, weight: .medium))
                         .foregroundStyle(.white)
-                        .padding(.top, 8)
+                        .padding(.top, 10)
                         .animation(.easeInOut(duration: 0.2), value: statusText)
 
                     if let message = service.errorMessage {
@@ -65,8 +81,24 @@ struct GeminiLiveView: View {
         }
         .preferredColorScheme(.dark)
         .task { await service.start() }
-        .onAppear { breathe = true }
         .onDisappear { service.stop() }
+    }
+
+    // MARK: Cabecera
+
+    private var headerPill: some View {
+        HStack(spacing: 8) {
+            Circle()
+                .fill(statusDotColor)
+                .frame(width: 8, height: 8)
+                .shadow(color: statusDotColor.opacity(0.8), radius: 4)
+            Text("Orión Live")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.92))
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .glass(in: Capsule(), material: .ultraThinMaterial)
     }
 
     // MARK: Fondo
@@ -75,58 +107,19 @@ struct GeminiLiveView: View {
         ZStack {
             LiveTheme.background
             RadialGradient(
-                colors: [LiveTheme.violet.opacity(0.28), .clear],
-                center: .init(x: 0.5, y: 0.38),
+                colors: [LiveTheme.violet.opacity(0.24), LiveTheme.indigo.opacity(0.10), .clear],
+                center: .init(x: 0.5, y: 0.42),
                 startRadius: 10,
                 endRadius: 420
             )
+            RadialGradient(
+                colors: [LiveTheme.cyan.opacity(0.10), .clear],
+                center: .init(x: 0.2, y: 0.15),
+                startRadius: 10,
+                endRadius: 280
+            )
         }
         .ignoresSafeArea()
-    }
-
-    // MARK: Orbe
-
-    private var orb: some View {
-        let level = service.audioLevel
-        return ZStack {
-            Circle()
-                .fill(RadialGradient(
-                    colors: [LiveTheme.violet.opacity(0.35), .clear],
-                    center: .center,
-                    startRadius: 40,
-                    endRadius: 190
-                ))
-                .frame(width: 380, height: 380)
-                .scaleEffect(breathe ? 1.06 : 0.94)
-                .animation(.easeInOut(duration: 1.8).repeatForever(autoreverses: true), value: breathe)
-
-            Circle()
-                .fill(LiveTheme.purple.opacity(0.18 + 0.32 * level))
-                .frame(width: 250, height: 250)
-                .blur(radius: 30)
-                .scaleEffect(1 + level * 0.5)
-
-            Circle()
-                .fill(RadialGradient(
-                    colors: [
-                        .white.opacity(0.85),
-                        LiveTheme.purple,
-                        LiveTheme.violet,
-                        Color(red: 0.25, green: 0.10, blue: 0.55)
-                    ],
-                    center: .init(x: 0.35, y: 0.3),
-                    startRadius: 4,
-                    endRadius: 120
-                ))
-                .frame(width: 190, height: 190)
-                .scaleEffect(1 + level * 0.35)
-                .shadow(color: LiveTheme.purple.opacity(0.5 + 0.5 * level), radius: 20 + 40 * level)
-        }
-        .animation(.easeOut(duration: 0.12), value: level)
-        .saturation(service.isMuted ? 0.25 : 1)
-        .opacity(service.state == .failed ? 0.4 : 1)
-        .frame(height: 380)
-        .accessibilityHidden(true)
     }
 
     // MARK: Sin clave
@@ -201,6 +194,9 @@ struct GeminiLiveView: View {
                 .foregroundStyle(foreground)
                 .frame(width: 72, height: 72)
                 .background(Circle().fill(background))
+                .overlay {
+                    Circle().strokeBorder(.white.opacity(0.18), lineWidth: 0.75)
+                }
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
