@@ -213,6 +213,7 @@ final class GeminiLiveService: ObservableObject {
     private var drainTask: Task<Void, Never>?
     private var audio: LiveAudioEngine?
     private var personalMemory: String = ""
+    private var activeVoiceName: String = GeminiLiveService.voiceName
 
     // Reproducción / niveles
     private var playbackGeneration = 0
@@ -228,9 +229,10 @@ final class GeminiLiveService: ObservableObject {
 
     // MARK: Control público
 
-    func start(personalMemory: String = "") async {
+    func start(personalMemory: String = "", voiceName: String = GeminiLiveService.voiceName) async {
         guard state == .idle else { return }
         self.personalMemory = personalMemory.trimmed
+        self.activeVoiceName = voiceName.trimmed.isEmpty ? Self.voiceName : voiceName.trimmed
         errorMessage = nil
         missingAPIKey = false
 
@@ -267,6 +269,13 @@ final class GeminiLiveService: ObservableObject {
         micLevel = 0
         loudFrames = 0
         refreshLevel()
+    }
+
+    /// Envía un fotograma JPEG de la cámara en tiempo real por el WebSocket activo.
+    func sendVideoFrame(_ jpegData: Data) {
+        guard state == .listening || state == .speaking, let currentSocket = socket else { return }
+        let payload = "{\"realtimeInput\":{\"mediaChunks\":[{\"mimeType\":\"image/jpeg\",\"data\":\"\(jpegData.base64EncodedString())\"}]}}"
+        currentSocket.send(.string(payload)) { _ in }
     }
 
     /// Consolida cualquier subtítulo pendiente y devuelve la conversación completa de la llamada.
@@ -356,7 +365,7 @@ final class GeminiLiveService: ObservableObject {
                     "responseModalities": ["AUDIO"],
                     "speechConfig": [
                         "voiceConfig": [
-                            "prebuiltVoiceConfig": ["voiceName": Self.voiceName]
+                            "prebuiltVoiceConfig": ["voiceName": activeVoiceName]
                         ]
                     ]
                 ],

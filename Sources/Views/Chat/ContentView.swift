@@ -12,6 +12,7 @@ struct ContentView: View {
 
     @StateObject private var dictation = DictationManager()
     @ObservedObject private var speech = SpeechPlayer.shared
+    @ObservedObject private var router = AppRouter.shared
     @FocusState private var inputFocused: Bool
 
     @State private var showSettings = false
@@ -20,6 +21,7 @@ struct ContentView: View {
     @State private var showLiveCall = false
     @State private var showFileImporter = false
     @State private var showSetup = false
+    @State private var isAtBottom = true
     @State private var editingMessage: ChatMessage?
     @State private var editingText = ""
     @State private var pickerItems: [PhotosPickerItem] = []
@@ -167,6 +169,10 @@ struct ContentView: View {
         .task {
             chat.attach(modelContext)
             presentSetupIfFirstLaunch()
+            handlePendingRouterAction()
+        }
+        .onChange(of: router.pendingAction) { _, _ in
+            handlePendingRouterAction()
         }
         // Háptico sutil al cambiar de proveedor (selector de la cabecera, Ajustes o cambio sugerido).
         .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.7), trigger: settings.provider)
@@ -242,14 +248,11 @@ struct ContentView: View {
             .buttonStyle(GlassIconButtonStyle())
             .accessibilityLabel("Historial de chats")
 
-            // Bloque 2: texto libre sobre el fondo (sin burbuja, borde ni cristal).
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Lauv AI")
-                    .font(.title3.weight(.bold))
-                    .lineLimit(1)
-                modelMenu
-            }
-            .layoutPriority(1)
+            // Bloque 2: nombre limpio sobre el fondo (sin burbuja, borde ni cristal).
+            Text("Lauv AI")
+                .font(.title3.weight(.bold))
+                .lineLimit(1)
+                .layoutPriority(1)
 
             Spacer(minLength: 0)
 
@@ -289,7 +292,7 @@ struct ContentView: View {
         }
     }
 
-    /// Selector de proveedor: muestra solo el alias, nunca el nombre comercial.
+    /// Selector de proveedor compacto dentro del cuadro de texto.
     private var modelMenu: some View {
         Menu {
             ForEach(AIProvider.allCases) { provider in
@@ -304,14 +307,18 @@ struct ContentView: View {
                 }
             }
         } label: {
-            HStack(spacing: 4) {
+            HStack(spacing: 5) {
                 Image(systemName: settings.provider.symbol)
+                    .font(.system(size: 11, weight: .semibold))
                 Text(settings.provider.displayName)
-                Image(systemName: "chevron.down")
+                    .font(.caption.weight(.semibold))
+                Image(systemName: "chevron.up.chevron.down")
                     .font(.system(size: 9, weight: .bold))
             }
-            .font(.caption)
             .foregroundStyle(.secondary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Color.primary.opacity(0.08), in: Capsule())
             .fixedSize(horizontal: true, vertical: false)
         }
         .accessibilityLabel("Elegir proveedor")
@@ -350,7 +357,11 @@ struct ContentView: View {
                             .equatable()
                         }
                     }
-                    Color.clear.frame(height: 1).id("bottom")
+                    Color.clear
+                        .frame(height: 1)
+                        .id("bottom")
+                        .onAppear { isAtBottom = true }
+                        .onDisappear { isAtBottom = false }
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 12)
@@ -358,12 +369,33 @@ struct ContentView: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .simultaneousGesture(TapGesture().onEnded { _ in inputFocused = false })
+            .overlay(alignment: .bottomTrailing) {
+                if !isAtBottom && !chat.messages.isEmpty {
+                    Button {
+                        scrollToBottom(proxy, animated: true)
+                    } label: {
+                        Image(systemName: "arrow.down")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(.primary)
+                            .frame(width: 38, height: 38)
+                            .contentShape(Circle())
+                            .glass(in: Circle(), material: .regularMaterial, interactive: true)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.trailing, 16)
+                    .padding(.bottom, 10)
+                    .transition(.scale(scale: 0.8).combined(with: .opacity))
+                    .accessibilityLabel("Ir al final del chat")
+                }
+            }
+            .animation(.easeInOut(duration: 0.2), value: isAtBottom)
             // Solo baja al enviar un mensaje o cambiar de chat: nunca obliga a bajar mientras la IA escribe.
             .onChange(of: chat.messages.count) { oldCount, newCount in
                 if newCount > oldCount { scrollToBottom(proxy, animated: true) }
             }
             .onChange(of: chat.currentID) { _, _ in
                 speech.stop()
+                isAtBottom = true
                 scrollToBottom(proxy, animated: false)
             }
         }
@@ -430,28 +462,40 @@ struct ContentView: View {
     private var inputBar: some View {
         let canSend = !chat.input.trimmed.isEmpty || !chat.pendingImages.isEmpty || !chat.pendingFiles.isEmpty
         let showsVoiceButton = !canSend && !chat.isLoading
+        let showPrompts = chat.messages.isEmpty
+            && chat.input.isEmpty
+            && !chat.isLoading
+            && !chat.imageMode
+            && chat.pendingImages.isEmpty
+            && chat.pendingFiles.isEmpty
+
         return VStack(spacing: 8) {
-            if chat.input.isEmpty && !chat.isLoading && !chat.imageMode && chat.pendingImages.isEmpty && chat.pendingFiles.isEmpty {
+            if showPrompts {
                 quickPromptsStrip
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
 
-            VStack(spacing: 8) {
+            VStack(spacing: 6) {
                 if chat.imageMode {
                     imageModeChip
                 }
                 if !chat.pendingImages.isEmpty || !chat.pendingFiles.isEmpty {
                     attachmentStrip
                 }
-                HStack(alignment: .bottom, spacing: 8) {
+
+                TextField(chat.imageMode ? "Describe la imagen que quieres crear…" : "Escribe un mensaje…", text: $chat.input, axis: .vertical)
+                    .focused($inputFocused)
+                    .lineLimit(1...5)
+                    .padding(.horizontal, 8)
+                    .padding(.top, 6)
+                    .padding(.bottom, 2)
+
+                HStack(alignment: .center, spacing: 8) {
                     attachMenu
-
-                    TextField(chat.imageMode ? "Describe la imagen que quieres crear…" : "Escribe un mensaje…", text: $chat.input, axis: .vertical)
-                        .focused($inputFocused)
-                        .lineLimit(1...5)
-                        .padding(.vertical, 9)
-
                     fileButton
+                    modelMenu
+
+                    Spacer(minLength: 0)
 
                     // Micrófono contextual: solo con el campo de texto enfocado (o mientras se dicta).
                     if inputFocused || dictation.isRecording {
@@ -474,15 +518,14 @@ struct ContentView: View {
             }
             .animation(.spring(response: 0.3, dampingFraction: 0.8), value: inputFocused)
             .animation(.spring(response: 0.3, dampingFraction: 0.8), value: dictation.isRecording)
-            .padding(.leading, 8)
-            .padding(.trailing, 6)
+            .padding(.horizontal, 8)
             .padding(.vertical, 6)
-            .glass(in: RoundedRectangle(cornerRadius: 28, style: .continuous), material: .regularMaterial)
+            .glass(in: RoundedRectangle(cornerRadius: 26, style: .continuous), material: .regularMaterial)
             .padding(.horizontal, 12)
             .padding(.top, 2)
             .padding(.bottom, 6)
         }
-        .animation(.easeInOut(duration: 0.2), value: chat.input.isEmpty)
+        .animation(.easeInOut(duration: 0.2), value: showPrompts)
         .alert(
             "Aviso",
             isPresented: Binding(
@@ -699,6 +742,24 @@ struct ContentView: View {
             dictation.start { transcript in
                 chat.input = dictationBase.isEmpty ? transcript : dictationBase + " " + transcript
             }
+        }
+    }
+
+    private func handlePendingRouterAction() {
+        guard let action = router.pendingAction else { return }
+        router.pendingAction = nil
+        switch action {
+        case .openLive:
+            speech.stop()
+            dictation.stop()
+            inputFocused = false
+            settleDrawer(open: false)
+            showLiveCall = true
+        case .newChat:
+            speech.stop()
+            settleDrawer(open: false)
+            chat.newConversation()
+            inputFocused = true
         }
     }
 

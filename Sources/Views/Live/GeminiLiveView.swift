@@ -16,7 +16,9 @@ struct GeminiLiveView: View {
     @EnvironmentObject private var chat: ChatViewModel
     @EnvironmentObject private var settings: SettingsStore
     @StateObject private var service = GeminiLiveService()
+    @StateObject private var camera = LiveCameraManager()
     @State private var showSubtitles = true
+    @State private var isCameraOn = false
     @State private var didSaveTranscript = false
 
     private var isActiveCall: Bool {
@@ -70,26 +72,32 @@ struct GeminiLiveView: View {
                 if service.missingAPIKey {
                     missingKeyContent
                 } else {
-                    OrionLiveOrb(
-                        state: service.state,
-                        audioLevel: service.audioLevel,
-                        isMuted: service.isMuted
-                    )
+                    if isCameraOn {
+                        cameraPreviewCard
+                            .transition(.scale(scale: 0.92).combined(with: .opacity))
+                    } else {
+                        OrionLiveOrb(
+                            state: service.state,
+                            audioLevel: service.audioLevel,
+                            isMuted: service.isMuted
+                        )
+                        .transition(.opacity)
+                    }
 
                     Text(statusText)
                         .font(.system(size: 16, weight: .medium))
                         .foregroundStyle(.white.opacity(0.72))
-                        .padding(.top, 4)
+                        .padding(.top, isCameraOn ? 14 : 4)
                         .animation(.easeInOut(duration: 0.25), value: statusText)
 
                     if showSubtitles {
                         subtitlesCard
                             .padding(.horizontal, 22)
-                            .padding(.top, 18)
+                            .padding(.top, 14)
                             .transition(.opacity.combined(with: .move(edge: .bottom)))
                     }
 
-                    if let message = service.errorMessage {
+                    if let message = service.errorMessage ?? camera.errorMessage {
                         Text(message)
                             .font(.footnote)
                             .foregroundStyle(.white.opacity(0.6))
@@ -109,18 +117,68 @@ struct GeminiLiveView: View {
         .task {
             Haptics.callStart()
             LiveSounds.shared.playCallStart()
-            await service.start(personalMemory: settings.personalMemory)
+            camera.onFrame = { [weak service] jpeg in
+                Task { @MainActor in
+                    service?.sendVideoFrame(jpeg)
+                }
+            }
+            await service.start(personalMemory: settings.personalMemory, voiceName: settings.liveVoice)
         }
         .onDisappear { endCallAndSave() }
     }
 
     private func endCallAndSave() {
+        camera.stop()
+        camera.onFrame = nil
+        isCameraOn = false
         if !didSaveTranscript {
             didSaveTranscript = true
             let messages = service.finalizeTranscript()
             chat.saveLiveConversation(messages, using: settings)
         }
         service.stop()
+    }
+
+    private func toggleCamera() {
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
+            isCameraOn.toggle()
+        }
+        Haptics.muteToggle(isMuted: !isCameraOn)
+        if isCameraOn {
+            camera.start()
+        } else {
+            camera.stop()
+        }
+    }
+
+    // MARK: Vista previa de cámara
+
+    private var cameraPreviewCard: some View {
+        ZStack(alignment: .bottomTrailing) {
+            LiveCameraPreview(session: camera.session)
+                .frame(width: 260, height: 320)
+                .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 30, style: .continuous)
+                        .strokeBorder(.white.opacity(0.22), lineWidth: 1)
+                }
+                .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
+
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                camera.flipCamera()
+            } label: {
+                Image(systemName: "arrow.triangle.2.circlepath.camera.fill")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 42, height: 42)
+                    .contentShape(Circle())
+                    .glass(in: Circle(), material: .regularMaterial, interactive: true)
+            }
+            .buttonStyle(LiquidPressStyle())
+            .padding(12)
+            .accessibilityLabel("Cambiar cámara")
+        }
     }
 
     // MARK: Cabecera
@@ -240,7 +298,7 @@ struct GeminiLiveView: View {
     // MARK: Controles en Liquid Glass nativo
 
     private var controls: some View {
-        HStack(spacing: 48) {
+        HStack(spacing: 28) {
             if service.state == .failed && !service.missingAPIKey {
                 glassCallButton(
                     icon: "arrow.clockwise",
@@ -251,9 +309,20 @@ struct GeminiLiveView: View {
                     Haptics.callStart()
                     LiveSounds.shared.playCallStart()
                     service.stop()
-                    Task { await service.start(personalMemory: settings.personalMemory) }
+                    Task { await service.start(personalMemory: settings.personalMemory, voiceName: settings.liveVoice) }
                 }
             } else if !service.missingAPIKey {
+                glassCallButton(
+                    icon: isCameraOn ? "video.fill" : "video",
+                    label: isCameraOn ? "Apagar cámara" : "Activar cámara",
+                    foreground: isCameraOn ? LiveTheme.sky : .white,
+                    tint: isCameraOn ? LiveTheme.sky : nil
+                ) {
+                    toggleCamera()
+                }
+                .disabled(!isActiveCall)
+                .opacity(isActiveCall ? 1 : 0.45)
+
                 glassCallButton(
                     icon: service.isMuted ? "mic.slash.fill" : "mic.fill",
                     label: service.isMuted ? "Activar micrófono" : "Silenciar",

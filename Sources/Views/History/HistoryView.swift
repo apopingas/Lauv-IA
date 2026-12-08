@@ -156,8 +156,23 @@ struct HistoryView: View {
                 }
             }
 
+            let pinned = filtered.filter { $0.isPinned }
+            let unpinned = filtered.filter { !$0.isPinned }
+
+            if !pinned.isEmpty {
+                Section {
+                    ForEach(pinned) { conversation in
+                        row(conversation)
+                    }
+                } header: {
+                    Label("Fijados", systemImage: "pin.fill")
+                        .font(.subheadline)
+                        .textCase(nil)
+                }
+            }
+
             ForEach(Bucket.allCases, id: \.self) { bucket in
-                let items = filtered.filter { Self.bucket(for: $0.updatedAt) == bucket }
+                let items = unpinned.filter { Self.bucket(for: $0.updatedAt) == bucket }
                 if !items.isEmpty {
                     Section {
                         ForEach(items) { conversation in
@@ -181,17 +196,35 @@ struct HistoryView: View {
             chat.open(conversation)
             onClose()
         } label: {
-            Text(conversation.title)
-                .font(.body)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, 6)
-                .contentShape(Rectangle())
+            HStack(spacing: 8) {
+                if conversation.isPinned {
+                    Image(systemName: "pin.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                Text(conversation.title)
+                    .font(.body)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .listRowBackground(rowBackground(isCurrent))
         .listRowSeparator(.hidden)
         .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            Button {
+                chat.togglePin(conversation)
+            } label: {
+                Label(
+                    conversation.isPinned ? "Desfijar" : "Fijar",
+                    systemImage: conversation.isPinned ? "pin.slash" : "pin.fill"
+                )
+            }
+            .tint(.orange)
+        }
         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
             Button(role: .destructive) {
                 chat.delete(conversation)
@@ -206,6 +239,14 @@ struct HistoryView: View {
             .tint(.indigo)
         }
         .contextMenu {
+            Button {
+                chat.togglePin(conversation)
+            } label: {
+                Label(
+                    conversation.isPinned ? "Desfijar" : "Fijar arriba",
+                    systemImage: conversation.isPinned ? "pin.slash" : "pin"
+                )
+            }
             Button {
                 startRename(conversation)
             } label: {

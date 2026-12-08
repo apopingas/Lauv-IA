@@ -74,6 +74,12 @@ final class ChatViewModel: ObservableObject {
         try? context?.save()
     }
 
+    func togglePin(_ target: Conversation) {
+        target.isPinned.toggle()
+        try? context?.save()
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
     func delete(_ target: Conversation) {
         deletedIDs.insert(target.id)
         if target.id == currentID { newConversation() }

@@ -13,6 +13,7 @@ struct MessageBubble: View, Equatable {
     var isStreaming = false
     @State private var copied = false
     @State private var shareFile: ShareFile?
+    @State private var viewingImage: ViewableImage?
     @State private var exportFailed = false
 
     /// Solo se vuelve a dibujar si cambia el mensaje (evita redibujar todas las burbujas en cada fragmento del streaming).
@@ -40,6 +41,9 @@ struct MessageBubble: View, Equatable {
         .sheet(item: $shareFile) { file in
             ShareSheet(url: file.url)
                 .presentationDetents([.medium, .large])
+        }
+        .fullScreenCover(item: $viewingImage) { item in
+            FullscreenImageViewer(imageData: item.data)
         }
         .alert("No se pudo crear el archivo", isPresented: $exportFailed) {
             Button("OK", role: .cancel) {}
@@ -137,11 +141,17 @@ struct MessageBubble: View, Equatable {
         HStack(spacing: 6) {
             ForEach(Array(message.images.enumerated()), id: \.offset) { _, data in
                 if let image = UIImage(data: data) {
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: 72, height: 72)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    Button {
+                        viewingImage = ViewableImage(data: data)
+                    } label: {
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 72, height: 72)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Ver imagen en pantalla completa")
                 }
             }
         }

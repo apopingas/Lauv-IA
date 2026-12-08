@@ -11,14 +11,16 @@ final class Conversation {
     var preview: String
     var createdAt: Date
     var updatedAt: Date
+    var isPinned: Bool = false
     @Attribute(.externalStorage) var payload: Data
 
-    init(title: String) {
+    init(title: String, isPinned: Bool = false) {
         self.id = UUID()
         self.title = title
         self.preview = ""
         self.createdAt = Date()
         self.updatedAt = Date()
+        self.isPinned = isPinned
         self.payload = Data()
     }
 

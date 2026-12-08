@@ -1,12 +1,18 @@
 import SwiftUI
+import SwiftData
+import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @EnvironmentObject private var settings: SettingsStore
+    @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
     @State private var availableModels: [AIProvider: [String]] = [:]
     @State private var modelsStatus: [AIProvider: String] = [:]
     @State private var loadingProvider: AIProvider?
     @State private var showWizard = false
+    @State private var backupShareFile: ShareFile?
+    @State private var showBackupImporter = false
+    @State private var backupStatus: String?
 
     /// Campo con el foco del teclado. Un único origen de verdad evita que el teclado se cierre al escribir o pegar.
     private enum Field: Hashable {
@@ -92,6 +98,40 @@ struct SettingsView: View {
                                 .foregroundStyle(.secondary)
                         }
 
+                        GlassCard(title: "Respaldo de chats y memoria", icon: "externaldrive.badge.icloud") {
+                            HStack(spacing: 10) {
+                                Button {
+                                    exportBackup()
+                                } label: {
+                                    Label("Exportar", systemImage: "square.and.arrow.up")
+                                        .font(.subheadline.weight(.semibold))
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 10)
+                                        .glass(in: Capsule(), material: .regularMaterial, tint: .blue)
+                                }
+                                .buttonStyle(.plain)
+
+                                Button {
+                                    showBackupImporter = true
+                                } label: {
+                                    Label("Importar", systemImage: "square.and.arrow.down")
+                                        .font(.subheadline.weight(.semibold))
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 10)
+                                        .glass(in: Capsule(), material: .regularMaterial)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            if let backupStatus {
+                                Text(backupStatus)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Text("Guarda tus conversaciones y tu memoria personal en un archivo .json para no perder nada si reinstalas la app.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+
                         Text("Las API Keys se guardan en el Llavero de tu iPhone y solo se envían al proveedor elegido.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -110,6 +150,27 @@ struct SettingsView: View {
                 KeySetupWizard()
                     .environmentObject(settings)
             }
+            .sheet(item: $backupShareFile) { file in
+                ShareSheet(url: file.url)
+                    .presentationDetents([.medium, .large])
+            }
+            .fileImporter(
+                isPresented: $showBackupImporter,
+                allowedContentTypes: [.json],
+                allowsMultipleSelection: false
+            ) { result in
+                switch result {
+                case .success(let urls):
+                    guard let url = urls.first else { return }
+                    do {
+                        backupStatus = try BackupManager.importBackup(from: url, into: modelContext, settings: settings)
+                    } catch {
+                        backupStatus = "No se pudo importar el respaldo: \(error.localizedDescription)"
+                    }
+                case .failure(let error):
+                    backupStatus = error.localizedDescription
+                }
+            }
             .navigationTitle("Ajustes")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)
@@ -123,6 +184,16 @@ struct SettingsView: View {
                     Button("Cerrar teclado") { focusedField = nil }
                 }
             }
+        }
+    }
+
+    private func exportBackup() {
+        do {
+            let url = try BackupManager.export(context: modelContext, settings: settings)
+            backupShareFile = ShareFile(url: url)
+            backupStatus = nil
+        } catch {
+            backupStatus = "No se pudo exportar el respaldo: \(error.localizedDescription)"
         }
     }
 
@@ -180,6 +251,15 @@ struct SettingsView: View {
             }
 
             if provider == .gemini {
+                Picker("Voz de Orión Live", selection: $settings.liveVoice) {
+                    ForEach(SettingsStore.LiveVoice.allCases) { voice in
+                        Text(voice.description).tag(voice.rawValue)
+                    }
+                }
+                .font(.subheadline)
+
+                Divider().opacity(0.3)
+
                 Toggle("Búsqueda en Google en vivo", isOn: $settings.webSearchEnabled)
                     .font(.subheadline)
                 Text("Permite a \(AIProvider.gemini.displayName) consultar Internet en tiempo real para información actualizada.")

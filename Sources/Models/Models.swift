@@ -275,6 +275,30 @@ final class SettingsStore: ObservableObject {
     @Published var useGeminiForImages: Bool {
         didSet { UserDefaults.standard.set(useGeminiForImages, forKey: "lauv.useGeminiForImages") }
     }
+    /// Voces disponibles en Orión Live (Gemini Live API).
+    enum LiveVoice: String, CaseIterable, Identifiable {
+        case aoede = "Aoede"
+        case kore = "Kore"
+        case puck = "Puck"
+        case charon = "Charon"
+        case fenrir = "Fenrir"
+
+        var id: String { rawValue }
+
+        var description: String {
+            switch self {
+            case .aoede: return "Aoede · Cálida y natural"
+            case .kore: return "Kore · Firme y clara"
+            case .puck: return "Puck · Enérgica y cercana"
+            case .charon: return "Charon · Seria y profunda"
+            case .fenrir: return "Fenrir · Expresiva y grave"
+            }
+        }
+    }
+
+    @Published var liveVoice: String {
+        didSet { UserDefaults.standard.set(liveVoice, forKey: "lauv.liveVoice") }
+    }
     @Published var historyLimit: Int {
         didSet { UserDefaults.standard.set(historyLimit, forKey: "lauv.historyLimit") }
     }
@@ -299,6 +323,7 @@ final class SettingsStore: ObservableObject {
         personalMemory = d.string(forKey: "lauv.personalMemory") ?? ""
         webSearchEnabled = d.object(forKey: "lauv.webSearchEnabled") as? Bool ?? true
         useGeminiForImages = d.object(forKey: "lauv.useGeminiForImages") as? Bool ?? false
+        liveVoice = d.string(forKey: "lauv.liveVoice") ?? LiveVoice.aoede.rawValue
         historyLimit = (d.object(forKey: "lauv.historyLimit") as? Int) ?? 20
         imageModel = d.string(forKey: "lauv.imageModel") ?? SettingsStore.defaultImageModel
 
