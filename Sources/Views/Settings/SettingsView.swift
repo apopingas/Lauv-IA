@@ -60,12 +60,12 @@ struct SettingsView: View {
                                 .scrollContentBackground(.hidden)
                                 .frame(minHeight: 90)
                                 .glassField()
-                            Text("Cuéntale a Lauv AI quién eres, tus gustos, proyectos o cómo prefieres que responda. Se aplica en todas las personalidades y en Orión Live.")
+                            Text("Cuéntale a Lauv AI quién eres, tus gustos, proyectos o cómo prefieres que responda. Se aplica en el chat y en Orión Live.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
 
-                        GlassCard(title: "Personalidad (System Prompt)", icon: "person.text.rectangle") {
+                        GlassCard(title: "Instrucciones (System Prompt)", icon: "person.text.rectangle") {
                             TextEditor(text: $settings.systemPrompt)
                                 .focused($focusedField, equals: .prompt)
                                 .scrollContentBackground(.hidden)
@@ -75,7 +75,7 @@ struct SettingsView: View {
                                 settings.systemPrompt = SettingsStore.defaultSystemPrompt
                             }
                             .font(.footnote.weight(.semibold))
-                            Text("Este texto se usa con la personalidad «Asistente». Las demás personalidades (Programador, Corrector y Redactor, Tutor, Creativo) tienen su propio prompt y se eligen desde el chat.")
+                            Text("Define cómo se comporta y responde Lauv AI en tus conversaciones.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }

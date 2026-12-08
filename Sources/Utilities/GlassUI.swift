@@ -11,19 +11,26 @@ private let glassStroke = LinearGradient(
 
 #if compiler(>=6.2)
 @available(iOS 26.0, *)
-private func nativeGlass(tint: Color?) -> Glass {
-    if let tint { return Glass.regular.tint(tint.opacity(0.55)) }
-    return Glass.regular
+private func nativeGlass(tint: Color?, interactive: Bool) -> Glass {
+    var glass = Glass.regular
+    if let tint { glass = glass.tint(tint.opacity(0.55)) }
+    if interactive { glass = glass.interactive() }
+    return glass
 }
 #endif
 
 extension View {
     /// Liquid Glass nativo en iOS 26+; en iOS 17–25 usa `.ultraThinMaterial` con borde especular.
     @ViewBuilder
-    func glass<S: InsettableShape>(in shape: S, material: Material = .ultraThinMaterial, tint: Color? = nil) -> some View {
+    func glass<S: InsettableShape>(
+        in shape: S,
+        material: Material = .ultraThinMaterial,
+        tint: Color? = nil,
+        interactive: Bool = false
+    ) -> some View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
-            self.glassEffect(nativeGlass(tint: tint), in: shape)
+            self.glassEffect(nativeGlass(tint: tint, interactive: interactive), in: shape)
         } else {
             legacyGlass(in: shape, material: material, tint: tint)
         }

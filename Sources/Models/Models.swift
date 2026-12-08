@@ -234,10 +234,6 @@ final class SettingsStore: ObservableObject {
     static let formatRules =
         "Escribe en Markdown simple: títulos con #, listas con - y tablas con | cuando ayuden; nunca uses etiquetas HTML como <br>. Si te piden un archivo PDF o Word, créalo de verdad: escribe una frase corta, luego una línea con [[PDF: nombre del archivo]] (o [[WORD: nombre del archivo]]), después el documento completo en Markdown y al final una línea con [[FIN]]. La app convierte ese contenido en el archivo real y se lo muestra al usuario; nunca digas que no puedes crear archivos. No uses [[ ]] para nada más."
 
-    /// Introducción corta que usan las personalidades distintas de «Asistente».
-    static let personaIntro =
-        "Tu nombre es Lauv AI. Si te preguntan quién eres, responde que eres Lauv AI. Responde siempre en el idioma del usuario."
-
     static let defaultSystemPrompt = identityPrompt + " " + formatRules
 
     /// Modelo de Orion para el modo «Crear imagen» (editable en Ajustes por si el proveedor lo retira).
@@ -267,7 +263,7 @@ final class SettingsStore: ObservableObject {
     @Published var systemPrompt: String {
         didSet { UserDefaults.standard.set(systemPrompt, forKey: "lauv.systemPrompt") }
     }
-    /// Memoria personal («Sobre mí») que se inyecta en todas las personalidades y en Orión Live.
+    /// Memoria personal («Sobre mí») que se inyecta en el chat y en Orión Live.
     @Published var personalMemory: String {
         didSet { UserDefaults.standard.set(personalMemory, forKey: "lauv.personalMemory") }
     }
@@ -284,9 +280,6 @@ final class SettingsStore: ObservableObject {
     }
     @Published var imageModel: String {
         didSet { UserDefaults.standard.set(imageModel, forKey: "lauv.imageModel") }
-    }
-    @Published var personality: Personality {
-        didSet { UserDefaults.standard.set(personality.rawValue, forKey: "lauv.personality") }
     }
 
     init() {
@@ -308,13 +301,12 @@ final class SettingsStore: ObservableObject {
         useGeminiForImages = d.object(forKey: "lauv.useGeminiForImages") as? Bool ?? false
         historyLimit = (d.object(forKey: "lauv.historyLimit") as? Int) ?? 20
         imageModel = d.string(forKey: "lauv.imageModel") ?? SettingsStore.defaultImageModel
-        personality = Personality(rawValue: d.string(forKey: "lauv.personality") ?? "") ?? .assistant
 
-        // Limpieza de versiones anteriores (OpenRouter, ChatGPT, Claude, Paywall).
+        // Limpieza de versiones anteriores (OpenRouter, ChatGPT, Claude, Paywall, Personalidades).
         for account in ["openrouter", "chatgpt", "claude"] {
             KeychainStore.set("", for: account)
         }
-        for key in ["lauv.family", "lauv.mode", "lauv.modelOverrides", "lauv.maxTokens", "lauv.claudeModel", "userSubscriptionPlan"] {
+        for key in ["lauv.family", "lauv.mode", "lauv.modelOverrides", "lauv.maxTokens", "lauv.claudeModel", "userSubscriptionPlan", "lauv.personality"] {
             d.removeObject(forKey: key)
         }
     }
@@ -325,12 +317,11 @@ final class SettingsStore: ObservableObject {
         return custom.isEmpty ? Self.defaultImageModel : custom
     }
 
-    /// Prompt de sistema efectivo según la personalidad activa y la memoria personal («Sobre mí»).
+    /// Prompt de sistema efectivo combinando las instrucciones base con la memoria personal («Sobre mí»).
     var effectiveSystemPrompt: String {
-        let base = personality.systemPrompt(base: systemPrompt)
         let memory = personalMemory.trimmed
-        guard !memory.isEmpty else { return base }
-        return base + "\n\nInformación personal del usuario (tenla en cuenta para personalizar tus respuestas sin repetirla innecesariamente):\n" + memory
+        guard !memory.isEmpty else { return systemPrompt }
+        return systemPrompt + "\n\nInformación personal del usuario (tenla en cuenta para personalizar tus respuestas sin repetirla innecesariamente):\n" + memory
     }
 
     func key(for provider: AIProvider) -> String {

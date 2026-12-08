@@ -221,10 +221,7 @@ struct ContentView: View {
                 Text("Lauv AI")
                     .font(.title3.weight(.bold))
                     .lineLimit(1)
-                HStack(spacing: 12) {
-                    modelMenu
-                    personalityMenu
-                }
+                modelMenu
             }
             .layoutPriority(1)
 
@@ -292,35 +289,6 @@ struct ContentView: View {
             .fixedSize(horizontal: true, vertical: false)
         }
         .accessibilityLabel("Elegir proveedor")
-    }
-
-    /// Selector de personalidad (system prompt) activa.
-    private var personalityMenu: some View {
-        Menu {
-            ForEach(Personality.allCases) { personality in
-                Button {
-                    settings.personality = personality
-                } label: {
-                    if settings.personality == personality {
-                        Label(personality.displayName, systemImage: "checkmark")
-                    } else {
-                        Label(personality.displayName, systemImage: personality.symbol)
-                    }
-                }
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: settings.personality.symbol)
-                Text(settings.personality.shortName)
-                    .lineLimit(1)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 9, weight: .bold))
-            }
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: true, vertical: false)
-        }
-        .accessibilityLabel("Elegir personalidad")
     }
 
     // MARK: Mensajes

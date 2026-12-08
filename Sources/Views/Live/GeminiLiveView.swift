@@ -1,14 +1,14 @@
 import SwiftUI
 
-/// Paleta cósmica de la llamada en vivo (también usada por el botón de voz del chat).
+/// Paleta de la llamada en vivo (también usada por el botón de voz del chat).
 enum LiveTheme {
     static let violet = Color(red: 139 / 255, green: 92 / 255, blue: 246 / 255)   // #8B5CF6
     static let purple = Color(red: 168 / 255, green: 85 / 255, blue: 247 / 255)   // #A855F7
     static let indigo = Color(red: 79 / 255, green: 70 / 255, blue: 229 / 255)    // #4F46E5
-    static let lavender = Color(red: 216 / 255, green: 180 / 255, blue: 254 / 255) // #D8B4FE
+    static let sky = Color(red: 110 / 255, green: 196 / 255, blue: 255 / 255)     // #6EC4FF
     static let cyan = Color(red: 56 / 255, green: 189 / 255, blue: 248 / 255)     // #38BDF8
     static let magenta = Color(red: 232 / 255, green: 121 / 255, blue: 249 / 255) // #E879F9
-    static let background = Color(red: 0.024, green: 0.014, blue: 0.058)
+    static let background = Color(red: 0.02, green: 0.02, blue: 0.03)
 }
 
 struct GeminiLiveView: View {
@@ -25,19 +25,19 @@ struct GeminiLiveView: View {
 
     private var statusText: String {
         switch service.state {
-        case .idle, .connecting: return "Conectando con Orión..."
+        case .idle, .connecting: return "Conectando…"
         case .failed: return "No se pudo conectar"
-        case .speaking: return "Orión hablando..."
-        case .listening: return service.isMuted ? "Micrófono silenciado" : "Escuchando..."
+        case .speaking: return "Orión"
+        case .listening: return service.isMuted ? "Silenciado" : "Escuchando"
         }
     }
 
     private var statusDotColor: Color {
         if service.isMuted { return .orange }
         switch service.state {
-        case .speaking: return LiveTheme.magenta
-        case .listening: return LiveTheme.cyan
-        case .connecting, .idle: return LiveTheme.lavender
+        case .speaking: return LiveTheme.sky
+        case .listening: return .white.opacity(0.85)
+        case .connecting, .idle: return LiveTheme.violet
         case .failed: return .red
         }
     }
@@ -62,7 +62,7 @@ struct GeminiLiveView: View {
 
             VStack(spacing: 0) {
                 topBar
-                    .padding(.top, 20)
+                    .padding(.top, 16)
                     .padding(.horizontal, 16)
 
                 Spacer(minLength: 0)
@@ -77,22 +77,22 @@ struct GeminiLiveView: View {
                     )
 
                     Text(statusText)
-                        .font(.system(size: 19, weight: .medium))
-                        .foregroundStyle(.white)
-                        .padding(.top, 6)
-                        .animation(.easeInOut(duration: 0.2), value: statusText)
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.72))
+                        .padding(.top, 4)
+                        .animation(.easeInOut(duration: 0.25), value: statusText)
 
                     if showSubtitles {
                         subtitlesCard
-                            .padding(.horizontal, 20)
-                            .padding(.top, 14)
+                            .padding(.horizontal, 22)
+                            .padding(.top, 18)
                             .transition(.opacity.combined(with: .move(edge: .bottom)))
                     }
 
                     if let message = service.errorMessage {
                         Text(message)
                             .font(.footnote)
-                            .foregroundStyle(.white.opacity(0.65))
+                            .foregroundStyle(.white.opacity(0.6))
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 32)
                             .padding(.top, 10)
@@ -126,11 +126,10 @@ struct GeminiLiveView: View {
             HStack(spacing: 8) {
                 Circle()
                     .fill(statusDotColor)
-                    .frame(width: 8, height: 8)
-                    .shadow(color: statusDotColor.opacity(0.8), radius: 4)
-                Text("Orión Live")
+                    .frame(width: 7, height: 7)
+                Text("Orión")
                     .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.92))
+                    .foregroundStyle(.white.opacity(0.9))
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
@@ -145,9 +144,10 @@ struct GeminiLiveView: View {
                 } label: {
                     Image(systemName: showSubtitles ? "captions.bubble.fill" : "captions.bubble")
                         .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(showSubtitles ? LiveTheme.cyan : .white.opacity(0.65))
-                        .frame(width: 38, height: 38)
-                        .glass(in: Circle(), material: .ultraThinMaterial)
+                        .foregroundStyle(showSubtitles ? .white : .white.opacity(0.55))
+                        .frame(width: 40, height: 40)
+                        .contentShape(Circle())
+                        .glass(in: Circle(), material: .ultraThinMaterial, interactive: true)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(showSubtitles ? "Ocultar subtítulos" : "Mostrar subtítulos")
@@ -168,19 +168,19 @@ struct GeminiLiveView: View {
                     if !userText.isEmpty {
                         HStack(alignment: .top, spacing: 6) {
                             Text("Tú:")
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(LiveTheme.cyan)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(LiveTheme.sky)
                             Text(userText)
                                 .font(.subheadline)
-                                .foregroundStyle(.white.opacity(0.88))
+                                .foregroundStyle(.white.opacity(0.82))
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
                     if !aiText.isEmpty {
                         HStack(alignment: .top, spacing: 6) {
                             Text("Orión:")
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(LiveTheme.magenta)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white.opacity(0.95))
                             Text(aiText)
                                 .font(.subheadline)
                                 .foregroundStyle(.white)
@@ -188,11 +188,11 @@ struct GeminiLiveView: View {
                         }
                     }
                 }
-                .padding(.horizontal, 14)
+                .padding(.horizontal, 16)
                 .padding(.vertical, 12)
             }
-            .frame(maxHeight: 120)
-            .glass(in: RoundedRectangle(cornerRadius: 20, style: .continuous), material: .ultraThinMaterial)
+            .frame(maxHeight: 112)
+            .glass(in: RoundedRectangle(cornerRadius: 22, style: .continuous), material: .ultraThinMaterial)
             .animation(.easeOut(duration: 0.15), value: userText)
             .animation(.easeOut(duration: 0.15), value: aiText)
         }
@@ -204,16 +204,10 @@ struct GeminiLiveView: View {
         ZStack {
             LiveTheme.background
             RadialGradient(
-                colors: [LiveTheme.violet.opacity(0.24), LiveTheme.indigo.opacity(0.10), .clear],
-                center: .init(x: 0.5, y: 0.42),
+                colors: [LiveTheme.indigo.opacity(0.14), .clear],
+                center: .init(x: 0.5, y: 0.44),
                 startRadius: 10,
-                endRadius: 420
-            )
-            RadialGradient(
-                colors: [LiveTheme.cyan.opacity(0.10), .clear],
-                center: .init(x: 0.2, y: 0.15),
-                startRadius: 10,
-                endRadius: 280
+                endRadius: 380
             )
         }
         .ignoresSafeArea()
@@ -224,41 +218,41 @@ struct GeminiLiveView: View {
     private var missingKeyContent: some View {
         VStack(spacing: 14) {
             Image(systemName: "key.fill")
-                .font(.system(size: 34, weight: .semibold))
-                .foregroundStyle(LiveTheme.purple)
-                .padding(22)
-                .background(Circle().fill(LiveTheme.violet.opacity(0.18)))
+                .font(.system(size: 32, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 76, height: 76)
+                .glass(in: Circle(), material: .regularMaterial)
             Text("Falta la clave de Orión (Gemini)")
                 .font(.system(size: 20, weight: .semibold))
                 .foregroundStyle(.white)
-            Text("Para conversar por voz necesitas guardar tu clave de Gemini. Ve a Ajustes, configura la clave de Orión (Gemini) y vuelve a intentarlo.")
+            Text("Para conversar por voz necesitas guardar tu clave de Gemini. Ve a Ajustes, configura la clave de Orión y vuelve a intentarlo.")
                 .font(.subheadline)
-                .foregroundStyle(.white.opacity(0.7))
+                .foregroundStyle(.white.opacity(0.65))
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 36)
         }
     }
 
-    // MARK: Controles
+    // MARK: Controles en Liquid Glass nativo
 
     private var controls: some View {
-        HStack(spacing: 56) {
+        HStack(spacing: 48) {
             if service.state == .failed && !service.missingAPIKey {
-                circleButton(
+                glassCallButton(
                     icon: "arrow.clockwise",
                     label: "Reintentar",
                     foreground: .white,
-                    background: LiveTheme.violet
+                    tint: LiveTheme.sky
                 ) {
                     service.stop()
                     Task { await service.start(personalMemory: settings.personalMemory) }
                 }
             } else if !service.missingAPIKey {
-                circleButton(
+                glassCallButton(
                     icon: service.isMuted ? "mic.slash.fill" : "mic.fill",
                     label: service.isMuted ? "Activar micrófono" : "Silenciar",
-                    foreground: service.isMuted ? .black : .white,
-                    background: service.isMuted ? .white : .white.opacity(0.14)
+                    foreground: service.isMuted ? .orange : .white,
+                    tint: service.isMuted ? .white : nil
                 ) {
                     service.toggleMute()
                 }
@@ -266,11 +260,11 @@ struct GeminiLiveView: View {
                 .opacity(isActiveCall ? 1 : 0.45)
             }
 
-            circleButton(
-                icon: "phone.down.fill",
+            glassCallButton(
+                icon: "xmark",
                 label: "Colgar",
                 foreground: .white,
-                background: .red
+                tint: .red
             ) {
                 endCallAndSave()
                 dismiss()
@@ -278,24 +272,30 @@ struct GeminiLiveView: View {
         }
     }
 
-    private func circleButton(
+    private func glassCallButton(
         icon: String,
         label: String,
         foreground: Color,
-        background: Color,
+        tint: Color?,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             Image(systemName: icon)
-                .font(.system(size: 28, weight: .semibold))
+                .font(.system(size: 24, weight: .semibold))
                 .foregroundStyle(foreground)
-                .frame(width: 72, height: 72)
-                .background(Circle().fill(background))
-                .overlay {
-                    Circle().strokeBorder(.white.opacity(0.18), lineWidth: 0.75)
-                }
+                .frame(width: 68, height: 68)
+                .contentShape(Circle())
+                .glass(in: Circle(), material: .regularMaterial, tint: tint, interactive: true)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(LiquidPressStyle())
         .accessibilityLabel(label)
+    }
+}
+
+private struct LiquidPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.92 : 1)
+            .animation(.spring(response: 0.25, dampingFraction: 0.72), value: configuration.isPressed)
     }
 }
