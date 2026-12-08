@@ -292,7 +292,7 @@ struct ContentView: View {
         }
     }
 
-    /// Selector de proveedor compacto dentro del cuadro de texto.
+    /// Selector de proveedor y modelo compacto dentro del cuadro de texto.
     private var modelMenu: some View {
         Menu {
             ForEach(AIProvider.allCases) { provider in
@@ -305,6 +305,24 @@ struct ContentView: View {
                     )
                     Text(provider.tagline)
                 }
+            }
+
+            Divider()
+
+            Menu {
+                ForEach(settings.provider.suggestedModels, id: \.self) { model in
+                    Button {
+                        settings.setModel(model, for: settings.provider)
+                    } label: {
+                        if settings.model(for: settings.provider) == model {
+                            Label(settings.provider.modelLabel(model), systemImage: "checkmark")
+                        } else {
+                            Text(settings.provider.modelLabel(model))
+                        }
+                    }
+                }
+            } label: {
+                Label("Modelo: \(settings.model(for: settings.provider))", systemImage: "slider.horizontal.3")
             }
         } label: {
             HStack(spacing: 5) {
@@ -321,7 +339,7 @@ struct ContentView: View {
             .background(Color.primary.opacity(0.08), in: Capsule())
             .fixedSize(horizontal: true, vertical: false)
         }
-        .accessibilityLabel("Elegir proveedor")
+        .accessibilityLabel("Elegir proveedor y modelo")
     }
 
     // MARK: Mensajes

@@ -41,7 +41,7 @@ struct SettingsView: View {
                         }
 
                         GlassCard(title: "Claves gratuitas", icon: "wand.and.stars") {
-                            Text("Te guiamos paso a paso para conseguir tu clave de \(AIProvider.gemini.displayName) y de \(AIProvider.groq.displayName). Puedes repetirlo cuando quieras, también para reemplazar una clave.")
+                            Text("Te guiamos paso a paso para conseguir tu clave de \(AIProvider.gemini.displayName), \(AIProvider.groq.displayName) y \(AIProvider.nvidia.displayName). Puedes repetirlo cuando quieras, también para reemplazar una clave.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             Button {
@@ -59,6 +59,7 @@ struct SettingsView: View {
 
                         providerCard(.groq)
                         providerCard(.gemini)
+                        providerCard(.nvidia)
 
                         GlassCard(title: "Sobre mí (Memoria personal)", icon: "person.badge.shield.checkmark") {
                             TextEditor(text: $settings.personalMemory)
@@ -201,6 +202,7 @@ struct SettingsView: View {
         switch provider {
         case .groq: return $settings.groqKey
         case .gemini: return $settings.geminiKey
+        case .nvidia: return $settings.nvidiaKey
         }
     }
 
@@ -208,6 +210,7 @@ struct SettingsView: View {
         switch provider {
         case .groq: return $settings.groqModel
         case .gemini: return $settings.geminiModel
+        case .nvidia: return $settings.nvidiaModel
         }
     }
 

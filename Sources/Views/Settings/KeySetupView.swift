@@ -27,6 +27,7 @@ extension AIProvider {
         switch self {
         case .gemini: return URL(string: "https://aistudio.google.com/apikey")!
         case .groq: return URL(string: "https://console.groq.com/keys")!
+        case .nvidia: return URL(string: "https://build.nvidia.com/explore/discover")!
         }
     }
 
@@ -34,6 +35,7 @@ extension AIProvider {
         switch self {
         case .gemini: return "Google AI Studio"
         case .groq: return "Groq Console"
+        case .nvidia: return "NVIDIA Build"
         }
     }
 
@@ -51,6 +53,13 @@ extension AIProvider {
                 "Pulsa «Abrir Groq Console» y crea una cuenta o inicia sesión.",
                 "Pulsa «Create API Key» y ponle un nombre.",
                 "Copia la clave: solo se muestra una vez.",
+                "Vuelve aquí y pulsa «Pegar desde el portapapeles»."
+            ]
+        case .nvidia:
+            return [
+                "Pulsa «Abrir NVIDIA Build» e inicia sesión o crea una cuenta gratuita.",
+                "Entra a cualquier modelo, pulsa «Get API Key» y genera tu clave (empieza por nvapi-).",
+                "Copia la clave generada.",
                 "Vuelve aquí y pulsa «Pegar desde el portapapeles»."
             ]
         }
@@ -76,13 +85,14 @@ extension AIProvider {
         switch self {
         case .groq: return key.hasPrefix("gsk_")
         case .gemini: return key.hasPrefix("AIza")
+        case .nvidia: return key.hasPrefix("nvapi-")
         }
     }
 }
 
 // MARK: - Asistente guiado
 
-/// Flujo de 2 pasos para conseguir y guardar las claves gratuitas. Se muestra solo en el primer arranque
+/// Flujo de 3 pasos para conseguir y guardar las claves gratuitas. Se muestra solo en el primer arranque
 /// sin claves, y se puede abrir cuando se quiera desde Ajustes (también para reemplazar claves).
 struct KeySetupWizard: View {
     @EnvironmentObject private var settings: SettingsStore
@@ -93,14 +103,14 @@ struct KeySetupWizard: View {
         let isError: Bool
     }
 
-    private let providers: [AIProvider] = [.gemini, .groq]
+    private let providers: [AIProvider] = [.gemini, .groq, .nvidia]
 
     @State private var step: Int
     @State private var safari: SafariDestination?
     @State private var results: [AIProvider: PasteResult] = [:]
 
     init(startAt step: Int = 0) {
-        _step = State(initialValue: min(max(step, 0), 1))
+        _step = State(initialValue: min(max(step, 0), 2))
     }
 
     private var provider: AIProvider { providers[step] }

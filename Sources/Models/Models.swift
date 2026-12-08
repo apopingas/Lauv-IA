@@ -15,10 +15,11 @@ extension String {
 enum AIProvider: String, CaseIterable, Identifiable {
     case groq
     case gemini
+    case nvidia
 
     var id: String { rawValue }
 
-    /// El otro proveedor, para sugerir un cambio cuando uno falla (p. ej. «Groq» u «Orion»).
+    /// Los otros proveedores, para sugerir un cambio cuando uno falla (p. ej. «Groq, Orion o NVIDIA»).
     var alternativesText: String {
         AIProvider.allCases.filter { $0 != self }.map { $0.displayName }.joined(separator: " o ")
     }
@@ -27,6 +28,7 @@ enum AIProvider: String, CaseIterable, Identifiable {
         switch self {
         case .groq: return "Groq"
         case .gemini: return "Orion"
+        case .nvidia: return "NVIDIA"
         }
     }
 
@@ -35,6 +37,7 @@ enum AIProvider: String, CaseIterable, Identifiable {
         switch self {
         case .groq: return "Respuestas ultrarrápidas"
         case .gemini: return "Archivos, enlaces, búsqueda web e imágenes"
+        case .nvidia: return "Modelos NIM (Llama, DeepSeek, Qwen…)"
         }
     }
 
@@ -42,11 +45,12 @@ enum AIProvider: String, CaseIterable, Identifiable {
         switch self {
         case .groq: return "bolt.fill"
         case .gemini: return "sparkles"
+        case .nvidia: return "cpu"
         }
     }
 
     /// Solo Orion recibe imágenes y archivos (el enrutamiento automático los envía allí);
-    /// Groq trabaja con texto.
+    /// Groq y NVIDIA trabajan con texto.
     var supportsImages: Bool {
         self == .gemini
     }
@@ -55,6 +59,7 @@ enum AIProvider: String, CaseIterable, Identifiable {
         switch self {
         case .groq: return "openai/gpt-oss-120b"
         case .gemini: return "gemini-3.5-flash-lite"
+        case .nvidia: return "meta/llama-3.3-70b-instruct"
         }
     }
 
@@ -62,6 +67,14 @@ enum AIProvider: String, CaseIterable, Identifiable {
         switch self {
         case .groq: return ["openai/gpt-oss-120b", "openai/gpt-oss-20b"]
         case .gemini: return ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash"]
+        case .nvidia:
+            return [
+                "meta/llama-3.3-70b-instruct",
+                "nvidia/llama-3.1-nemotron-70b-instruct",
+                "deepseek-ai/deepseek-r1",
+                "qwen/qwen2.5-coder-32b-instruct",
+                "mistralai/mistral-large-2-instruct"
+            ]
         }
     }
 
@@ -82,6 +95,7 @@ enum AIProvider: String, CaseIterable, Identifiable {
         switch self {
         case .groq: return "Consigue tu clave en console.groq.com/keys"
         case .gemini: return "Consigue tu clave en aistudio.google.com/apikey"
+        case .nvidia: return "Consigue tu clave (nvapi-…) en build.nvidia.com"
         }
     }
 
@@ -266,11 +280,17 @@ final class SettingsStore: ObservableObject {
     @Published var geminiKey: String {
         didSet { KeychainStore.set(geminiKey, for: AIProvider.gemini.keyAccount) }
     }
+    @Published var nvidiaKey: String {
+        didSet { KeychainStore.set(nvidiaKey, for: AIProvider.nvidia.keyAccount) }
+    }
     @Published var groqModel: String {
         didSet { UserDefaults.standard.set(groqModel, forKey: "lauv.groqModel") }
     }
     @Published var geminiModel: String {
         didSet { UserDefaults.standard.set(geminiModel, forKey: "lauv.geminiModel") }
+    }
+    @Published var nvidiaModel: String {
+        didSet { UserDefaults.standard.set(nvidiaModel, forKey: "lauv.nvidiaModel") }
     }
     @Published var systemPrompt: String {
         didSet { UserDefaults.standard.set(systemPrompt, forKey: "lauv.systemPrompt") }
@@ -323,6 +343,7 @@ final class SettingsStore: ObservableObject {
         provider = AIProvider(rawValue: d.string(forKey: "lauv.provider") ?? "") ?? .groq
         groqKey = KeychainStore.get(AIProvider.groq.keyAccount)
         geminiKey = KeychainStore.get(AIProvider.gemini.keyAccount)
+        nvidiaKey = KeychainStore.get(AIProvider.nvidia.keyAccount)
 
         func stored(_ key: String, _ provider: AIProvider) -> String {
             guard let value = d.string(forKey: key) else { return provider.defaultModel }
@@ -330,6 +351,7 @@ final class SettingsStore: ObservableObject {
         }
         groqModel = stored("lauv.groqModel", .groq)
         geminiModel = stored("lauv.geminiModel", .gemini)
+        nvidiaModel = stored("lauv.nvidiaModel", .nvidia)
         let savedPrompt = d.string(forKey: "lauv.systemPrompt") ?? SettingsStore.defaultSystemPrompt
         systemPrompt = SettingsStore.previousDefaultPrompts.contains(savedPrompt) ? SettingsStore.defaultSystemPrompt : savedPrompt
         personalMemory = d.string(forKey: "lauv.personalMemory") ?? ""
@@ -365,6 +387,7 @@ final class SettingsStore: ObservableObject {
         switch provider {
         case .groq: return groqKey
         case .gemini: return geminiKey
+        case .nvidia: return nvidiaKey
         }
     }
 
@@ -372,6 +395,7 @@ final class SettingsStore: ObservableObject {
         switch provider {
         case .groq: groqKey = value
         case .gemini: geminiKey = value
+        case .nvidia: nvidiaKey = value
         }
     }
 
@@ -379,6 +403,15 @@ final class SettingsStore: ObservableObject {
         switch provider {
         case .groq: return groqModel
         case .gemini: return geminiModel
+        case .nvidia: return nvidiaModel
+        }
+    }
+
+    func setModel(_ value: String, for provider: AIProvider) {
+        switch provider {
+        case .groq: groqModel = value
+        case .gemini: geminiModel = value
+        case .nvidia: nvidiaModel = value
         }
     }
 

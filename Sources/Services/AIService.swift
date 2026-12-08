@@ -146,7 +146,7 @@ struct AIService: Sendable {
                     let request = try Self.buildRequest(turns: turns, key: key, config: config, stream: true, context: context)
                     let format: StreamFormat
                     switch config.provider {
-                    case .groq: format = .openAI
+                    case .groq, .nvidia: format = .openAI
                     case .gemini: format = .gemini
                     }
                     try await self.consume(
@@ -442,7 +442,7 @@ struct AIService: Sendable {
         let system = config.systemPrompt.trimmed
 
         switch config.provider {
-        case .groq:
+        case .groq, .nvidia:
             var messages: [[String: Any]] = []
             if !system.isEmpty { messages.append(["role": "system", "content": system]) }
             for turn in turns {
@@ -454,8 +454,11 @@ struct AIService: Sendable {
                 "temperature": temperature
             ]
             if stream { body["stream"] = true }
+            let endpoint = config.provider == .nvidia
+                ? "https://integrate.api.nvidia.com/v1/chat/completions"
+                : "https://api.groq.com/openai/v1/chat/completions"
             return try makeRequest(
-                url: "https://api.groq.com/openai/v1/chat/completions",
+                url: endpoint,
                 headers: ["Authorization": "Bearer \(key)"],
                 body: body,
                 stream: stream
@@ -537,7 +540,7 @@ struct AIService: Sendable {
         if let error = json["error"] { throw AIError.provider(message(from: error)) }
 
         switch provider {
-        case .groq:
+        case .groq, .nvidia:
             let choices = json["choices"] as? [[String: Any]]
             let reply = choices?.first?["message"] as? [String: Any]
             let text = (reply?["content"] as? String)?.trimmed ?? ""
@@ -704,6 +707,19 @@ struct AIService: Sendable {
                 .compactMap { $0["name"] as? String }
                 .map { Self.geminiModelName($0) }
                 .filter { name in name.hasPrefix("gemini") && !excluded.contains { name.contains($0) } }
+                .sorted()
+
+        case .nvidia:
+            guard let url = URL(string: "https://integrate.api.nvidia.com/v1/models") else { throw AIError.invalidURL }
+            var request = URLRequest(url: url)
+            request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+            let data = try await perform(request, provider: .nvidia, model: "")
+            let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            let items = (json?["data"] as? [[String: Any]]) ?? []
+            let excluded = ["embed", "rerank", "bge-", "deplot", "paddleocr", "guard", "parse", "retriever"]
+            return items
+                .compactMap { $0["id"] as? String }
+                .filter { id in !excluded.contains { id.lowercased().contains($0) } }
                 .sorted()
         }
     }
