@@ -106,7 +106,11 @@ struct GeminiLiveView: View {
             }
         }
         .preferredColorScheme(.dark)
-        .task { await service.start(personalMemory: settings.personalMemory) }
+        .task {
+            Haptics.callStart()
+            LiveSounds.shared.playCallStart()
+            await service.start(personalMemory: settings.personalMemory)
+        }
         .onDisappear { endCallAndSave() }
     }
 
@@ -244,6 +248,8 @@ struct GeminiLiveView: View {
                     foreground: .white,
                     tint: LiveTheme.sky
                 ) {
+                    Haptics.callStart()
+                    LiveSounds.shared.playCallStart()
                     service.stop()
                     Task { await service.start(personalMemory: settings.personalMemory) }
                 }
@@ -255,6 +261,8 @@ struct GeminiLiveView: View {
                     tint: service.isMuted ? .white : nil
                 ) {
                     service.toggleMute()
+                    Haptics.muteToggle(isMuted: service.isMuted)
+                    LiveSounds.shared.playMute(isMuted: service.isMuted)
                 }
                 .disabled(!isActiveCall)
                 .opacity(isActiveCall ? 1 : 0.45)
@@ -266,7 +274,9 @@ struct GeminiLiveView: View {
                 foreground: .white,
                 tint: .red
             ) {
+                Haptics.callEnd()
                 endCallAndSave()
+                LiveSounds.shared.playCallEnd()
                 dismiss()
             }
         }

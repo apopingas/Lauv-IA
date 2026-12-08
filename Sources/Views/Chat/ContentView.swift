@@ -26,10 +26,12 @@ struct ContentView: View {
     @State private var dictationBase = ""
 
     // Menú lateral de historial. `drawerOffset` es la posición en reposo (0 = abierto, -ancho = cerrado);
-    // `dragTranslation` es el desplazamiento en vivo del dedo y vuelve a 0 al soltar.
+    // `dragOffset` sigue al dedo en coordenadas globales con bloqueo de eje para evitar tirones.
+    private enum DragAxis { case horizontal, vertical }
     @State private var drawerOffset: CGFloat = -320
     @State private var drawerWidth: CGFloat = 320
-    @GestureState private var dragTranslation: CGFloat = 0
+    @State private var dragOffset: CGFloat = 0
+    @State private var dragAxis: DragAxis?
 
     var body: some View {
         ZStack(alignment: .leading) {
@@ -43,29 +45,29 @@ struct ContentView: View {
                 .gesture(drawerDragGesture)
                 .allowsHitTesting(drawerProgress > 0.01)
 
-            if drawerProgress > 0.001 {
-                historyDrawer
-                    .transition(.identity)
-            }
+            // Mantener montado fuera de pantalla evita crear HistoryView y su @Query en el primer frame del gesto.
+            historyDrawer
         }
         .background {
             GeometryReader { proxy in
                 Color.clear
                     .onChange(of: proxy.size.width, initial: true) { _, width in
-                        drawerWidth = min(width * 0.8, 320)
+                        let target = min(width * 0.8, 320)
+                        drawerWidth = target
+                        if drawerOffset < 0 { drawerOffset = -target }
                     }
             }
-        }
-        .onChange(of: drawerWidth) { _, newWidth in
-            // Si el menú está cerrado, mantenerlo exactamente fuera de pantalla con el nuevo ancho.
-            if drawerOffset < 0 { drawerOffset = -newWidth }
         }
     }
 
     // MARK: Menú lateral de historial
 
+    private var isDrawerOpen: Bool {
+        drawerOffset >= -1
+    }
+
     private var drawerX: CGFloat {
-        min(0, max(-drawerWidth, drawerOffset + dragTranslation))
+        min(0, max(-drawerWidth, drawerOffset + dragOffset))
     }
 
     private var drawerProgress: CGFloat {
@@ -73,32 +75,55 @@ struct ContentView: View {
         return max(0, min(1, (drawerX + drawerWidth) / drawerWidth))
     }
 
-    /// Arrastre horizontal: el panel sigue al dedo en tiempo real. Los gestos verticales se ignoran
-    /// para no interferir con el scroll del chat.
+    /// Arrastre horizontal en espacio global con bloqueo de eje:
+    /// una vez detectado el deslizamiento horizontal, sigue al dedo sin saltos ni vibración.
     private var drawerDragGesture: some Gesture {
-        DragGesture(minimumDistance: 12)
-            .updating($dragTranslation) { value, state, _ in
+        DragGesture(minimumDistance: 10, coordinateSpace: .global)
+            .onChanged { value in
                 let dx = value.translation.width
                 let dy = value.translation.height
-                state = abs(dx) > abs(dy) ? dx : 0
+
+                if dragAxis == nil {
+                    guard max(abs(dx), abs(dy)) > 8 else { return }
+                    if abs(dx) > abs(dy) * 1.15 {
+                        // Solo abre hacia la derecha cuando está cerrado, o cierra hacia la izquierda cuando está abierto.
+                        if (!isDrawerOpen && dx > 0) || (isDrawerOpen && dx < 0) {
+                            dragAxis = .horizontal
+                        } else {
+                            dragAxis = .vertical
+                            return
+                        }
+                    } else {
+                        dragAxis = .vertical
+                        return
+                    }
+                }
+
+                guard dragAxis == .horizontal else { return }
+                dragOffset = dx
             }
             .onEnded { value in
-                let dx = value.translation.width
-                let dy = value.translation.height
-                guard abs(dx) > abs(dy) else { return }
+                let wasHorizontal = dragAxis == .horizontal
+                dragAxis = nil
+                guard wasHorizontal else {
+                    dragOffset = 0
+                    return
+                }
                 let projected = min(0, max(-drawerWidth, drawerOffset + value.predictedEndTranslation.width))
-                settleDrawer(open: projected > -drawerWidth / 2)
+                let shouldOpen = projected > -drawerWidth * 0.5
+                settleDrawer(open: shouldOpen)
             }
     }
 
     private func settleDrawer(open: Bool) {
-        let wasOpen = drawerOffset == 0
+        let wasOpen = isDrawerOpen
         if open {
             inputFocused = false
             if !wasOpen { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
         }
-        withAnimation(.interactiveSpring(response: 0.32, dampingFraction: 0.85)) {
+        withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
             drawerOffset = open ? 0 : -drawerWidth
+            dragOffset = 0
         }
     }
 
@@ -113,7 +138,6 @@ struct ContentView: View {
                         UnevenRoundedRectangle(bottomTrailingRadius: 36, topTrailingRadius: 36, style: .continuous)
                             .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5)
                     }
-                    .shadow(color: .black.opacity(0.35 * drawerProgress), radius: 24, x: 8, y: 0)
                     .ignoresSafeArea()
             }
             .overlay(alignment: .trailing) {
@@ -124,6 +148,8 @@ struct ContentView: View {
                     .gesture(drawerDragGesture)
             }
             .offset(x: drawerX)
+            .allowsHitTesting(drawerProgress > 0.01)
+            .accessibilityHidden(drawerProgress < 0.01)
     }
 
     // MARK: Capa del chat
