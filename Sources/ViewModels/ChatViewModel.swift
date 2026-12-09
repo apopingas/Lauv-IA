@@ -653,7 +653,7 @@ final class ChatViewModel: ObservableObject {
                                 }
                             )
                             for try await delta in stream {
-                                guard let self, self.runID == myRun else { return }
+                                guard self.runID == myRun else { return }
                                 if !receivedFirstChunk {
                                     receivedFirstChunk = true
                                     Haptics.firstChunk()
