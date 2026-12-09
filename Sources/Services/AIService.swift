@@ -146,7 +146,7 @@ struct AIService: Sendable {
                     )
                     guard !turns.isEmpty else { throw AIError.emptyResponse }
 
-                    if credentials.hasAny {
+                    if credentials.hasAny || Self.shouldEnableAgentTools(turns: turns) {
                         try await self.runAgentLoop(
                             turns: turns,
                             key: key,
@@ -184,6 +184,23 @@ struct AIService: Sendable {
             }
             continuation.onTermination = { _ in task.cancel() }
         }
+    }
+
+    private static func shouldEnableAgentTools(turns: [ChatMessage]) -> Bool {
+        if let data = UserDefaults.standard.data(forKey: "lauv.skills"),
+           let skills = try? JSONDecoder().decode([Skill].self, from: data),
+           skills.contains(where: \.isEnabled) {
+            return true
+        }
+        if turns.contains(where: { $0.files.contains(where: { $0.kind == .zip }) }) {
+            return true
+        }
+        if let files = try? WorkspaceManager.listFiles(), !files.isEmpty {
+            return true
+        }
+        let lastText = turns.last(where: { $0.role == .user })?.text.lowercased() ?? ""
+        let keywords = ["skill", "habilidad", "zip", "descomprim", "comprim", "workspace"]
+        return keywords.contains(where: { lastText.contains($0) })
     }
 
     /// Crea una imagen:
@@ -436,6 +453,8 @@ struct AIService: Sendable {
                     } else {
                         notes.append("[Se adjuntó el PDF «\(file.name)»; no se reenvía.]")
                     }
+                case .zip:
+                    notes.append("[El usuario adjuntó el archivo comprimido «\(file.name)» y ya está guardado en el workspace local en la ruta «\(file.name)». Usa `workspace_unzip` para descomprimirlo, `workspace_list` y `workspace_read` para inspeccionar su contenido, `workspace_write` para editar archivos y `workspace_zip`, `github_write_file` o `drive_upload_workspace_file` para dejarlo listo.]")
                 }
             }
 

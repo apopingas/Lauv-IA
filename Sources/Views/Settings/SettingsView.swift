@@ -10,6 +10,7 @@ struct SettingsView: View {
     @State private var modelsStatus: [AIProvider: String] = [:]
     @State private var loadingProvider: AIProvider?
     @State private var showWizard = false
+    @State private var showSkills = false
     @State private var backupShareFile: ShareFile?
     @State private var showBackupImporter = false
     @State private var backupStatus: String?
@@ -79,6 +80,23 @@ struct SettingsView: View {
                             Text("Permite organizar carpetas, mover, leer y crear documentos en tu Drive. Consíguelo en developers.google.com/oauthplayground (scope: drive).")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
+                        }
+
+                        GlassCard(title: "Skills del Agente (SKILL.md)", icon: "sparkles") {
+                            Text("Instala o crea habilidades compatibles con Claude (`SKILL.md` o `.zip`). Lauv las carga bajo demanda y también puede aprender nuevas si se lo pides.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Button {
+                                showSkills = true
+                            } label: {
+                                Label("Gestionar Skills", systemImage: "square.stack.3d.up.fill")
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 11)
+                                    .glass(in: Capsule(), material: .regularMaterial, tint: settings.provider == .groq ? nil : settings.provider.accentColor)
+                            }
+                            .buttonStyle(.plain)
                         }
 
                         GlassCard(title: "Sobre mí (Memoria personal)", icon: "person.badge.shield.checkmark") {
@@ -170,6 +188,9 @@ struct SettingsView: View {
             .sheet(isPresented: $showWizard) {
                 KeySetupWizard()
                     .environmentObject(settings)
+            }
+            .sheet(isPresented: $showSkills) {
+                SkillsView()
             }
             .sheet(item: $backupShareFile) { file in
                 ShareSheet(url: file.url)

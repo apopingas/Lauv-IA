@@ -128,6 +128,8 @@ struct AgentStep: Identifiable, Equatable, Sendable, Codable {
         case drive
         case writing
         case image
+        case skill
+        case workspace
     }
 
     var id = UUID()
@@ -425,11 +427,22 @@ final class SettingsStore: ObservableObject {
         return custom.isEmpty ? Self.defaultImageModel : custom
     }
 
-    /// Prompt de sistema efectivo combinando las instrucciones base con la memoria personal («Sobre mí»).
+    /// Prompt de sistema efectivo combinando las instrucciones base, la memoria personal («Sobre mí») y el índice de skills activos.
     var effectiveSystemPrompt: String {
+        var prompt = systemPrompt
         let memory = personalMemory.trimmed
-        guard !memory.isEmpty else { return systemPrompt }
-        return systemPrompt + "\n\nInformación personal del usuario (tenla en cuenta para personalizar tus respuestas sin repetirla innecesariamente):\n" + memory
+        if !memory.isEmpty {
+            prompt += "\n\nInformación personal del usuario (tenla en cuenta para personalizar tus respuestas sin repetirla innecesariamente):\n" + memory
+        }
+        if let data = UserDefaults.standard.data(forKey: "lauv.skills"),
+           let skills = try? JSONDecoder().decode([Skill].self, from: data) {
+            let active = skills.filter(\.isEnabled)
+            if !active.isEmpty {
+                let list = active.map { "- \($0.name): \($0.description)" }.joined(separator: "\n")
+                prompt += "\n\nSkills instalados (usa `read_skill` cuando alguno aplique para cargar sus instrucciones completas, y `save_skill` si el usuario te enseña una habilidad nueva):\n" + list
+            }
+        }
+        return prompt
     }
 
     func key(for provider: AIProvider) -> String {

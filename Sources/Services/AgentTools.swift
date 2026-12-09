@@ -37,6 +37,8 @@ enum AgentToolRegistry {
 
     static func specs(for credentials: ToolCredentials) -> [Spec] {
         var list: [Spec] = []
+        list.append(contentsOf: skillSpecs)
+        list.append(contentsOf: workspaceSpecs)
         if credentials.hasGitHub { list.append(contentsOf: githubSpecs) }
         if credentials.hasDrive { list.append(contentsOf: driveSpecs) }
         return list
@@ -83,6 +85,73 @@ enum AgentToolRegistry {
         return declarations.isEmpty ? [] : [["functionDeclarations": declarations]]
     }
 
+    private static let skillSpecs: [Spec] = [
+        Spec(
+            name: "read_skill",
+            description: "Carga las instrucciones completas (SKILL.md) de un skill instalado por su nombre.",
+            properties: [
+                "name": ["type": "string", "description": "Nombre del skill a leer."]
+            ],
+            required: ["name"]
+        ),
+        Spec(
+            name: "save_skill",
+            description: "Guarda o actualiza un skill (habilidad reutilizable en formato SKILL.md) para que Lauv lo recuerde en futuras conversaciones.",
+            properties: [
+                "name": ["type": "string", "description": "Identificador corto del skill (ej. 'revisar-codigo')."],
+                "description": ["type": "string", "description": "Descripción breve de cuándo usar este skill."],
+                "instructions": ["type": "string", "description": "Instrucciones detalladas en Markdown."]
+            ],
+            required: ["name", "description", "instructions"]
+        )
+    ]
+
+    private static let workspaceSpecs: [Spec] = [
+        Spec(
+            name: "workspace_list",
+            description: "Lista los archivos y carpetas en el workspace local del dispositivo (donde se guardan los .zip adjuntos o descargados).",
+            properties: [
+                "subpath": ["type": "string", "description": "Subcarpeta relativa dentro del workspace (vacío para la raíz)."]
+            ],
+            required: []
+        ),
+        Spec(
+            name: "workspace_unzip",
+            description: "Descomprime un archivo .zip del workspace local a una carpeta.",
+            properties: [
+                "zip_path": ["type": "string", "description": "Ruta relativa del .zip en el workspace (ej. 'proyecto.zip')."],
+                "destination_folder": ["type": "string", "description": "Carpeta destino dentro del workspace (opcional; por defecto usa el nombre del zip)."]
+            ],
+            required: ["zip_path"]
+        ),
+        Spec(
+            name: "workspace_read",
+            description: "Lee el contenido de texto de un archivo dentro del workspace local.",
+            properties: [
+                "path": ["type": "string", "description": "Ruta relativa del archivo en el workspace."]
+            ],
+            required: ["path"]
+        ),
+        Spec(
+            name: "workspace_write",
+            description: "Crea o modifica un archivo de texto dentro del workspace local.",
+            properties: [
+                "path": ["type": "string", "description": "Ruta relativa del archivo en el workspace."],
+                "content": ["type": "string", "description": "Contenido completo del archivo."]
+            ],
+            required: ["path", "content"]
+        ),
+        Spec(
+            name: "workspace_zip",
+            description: "Comprime una carpeta del workspace local en un nuevo archivo .zip.",
+            properties: [
+                "folder_path": ["type": "string", "description": "Ruta relativa de la carpeta a comprimir (vacío para todo el workspace)."],
+                "output_zip_path": ["type": "string", "description": "Nombre/ruta del .zip resultante (ej. 'proyecto_editado.zip')."]
+            ],
+            required: ["folder_path", "output_zip_path"]
+        )
+    ]
+
     private static let githubSpecs: [Spec] = [
         Spec(
             name: "github_list_repos",
@@ -114,15 +183,16 @@ enum AgentToolRegistry {
         ),
         Spec(
             name: "github_write_file",
-            description: "Crea o modifica un archivo en un repositorio de GitHub haciendo un commit directo.",
+            description: "Crea o modifica un archivo en un repositorio de GitHub haciendo un commit directo. Puede recibir `content` directo o `workspace_path` para subir un archivo del workspace local.",
             properties: [
                 "owner": ["type": "string", "description": "Dueño del repositorio."],
                 "repo": ["type": "string", "description": "Nombre del repositorio."],
-                "path": ["type": "string", "description": "Ruta del archivo a crear o actualizar."],
-                "content": ["type": "string", "description": "Contenido completo nuevo del archivo."],
+                "path": ["type": "string", "description": "Ruta del archivo a crear o actualizar en el repo."],
+                "content": ["type": "string", "description": "Contenido completo nuevo del archivo (si no se usa workspace_path)."],
+                "workspace_path": ["type": "string", "description": "Ruta relativa en el workspace local cuyo archivo se subirá al repo."],
                 "message": ["type": "string", "description": "Mensaje corto de commit."]
             ],
-            required: ["owner", "repo", "path", "content", "message"]
+            required: ["owner", "repo", "path", "message"]
         )
     ]
 
@@ -181,6 +251,26 @@ enum AgentToolRegistry {
                 "parent_id": ["type": "string", "description": "ID de carpeta padre al crear un archivo nuevo (opcional)."]
             ],
             required: ["content"]
+        ),
+        Spec(
+            name: "drive_download_file",
+            description: "Descarga un archivo de Google Drive (por ejemplo un .zip) al workspace local para poder descomprimirlo o editarlo.",
+            properties: [
+                "file_id": ["type": "string", "description": "ID del archivo en Google Drive."],
+                "workspace_path": ["type": "string", "description": "Ruta relativa donde guardarlo en el workspace (opcional; por defecto usa el nombre del archivo en Drive)."]
+            ],
+            required: ["file_id"]
+        ),
+        Spec(
+            name: "drive_upload_workspace_file",
+            description: "Sube un archivo del workspace local (por ejemplo un .zip comprimido o archivo editado) a Google Drive.",
+            properties: [
+                "workspace_path": ["type": "string", "description": "Ruta relativa del archivo en el workspace local."],
+                "file_id": ["type": "string", "description": "ID de un archivo existente en Drive si se quiere sobrescribir (opcional)."],
+                "name": ["type": "string", "description": "Nombre con el que se guardará en Drive (opcional)."],
+                "parent_id": ["type": "string", "description": "ID de carpeta padre en Drive (opcional)."]
+            ],
+            required: ["workspace_path"]
         )
     ]
 }
@@ -220,6 +310,36 @@ enum AgentToolExecutor {
             let name = args["name"] as? String ?? "archivo"
             let isUpdate = (args["file_id"] as? String)?.trimmed.isEmpty == false
             return (.drive, isUpdate ? "Actualizando archivo en Drive…" : "Creando «\(name)» en Drive…")
+        case "drive_download_file":
+            return (.drive, "Descargando archivo de Drive…")
+        case "drive_upload_workspace_file":
+            let path = args["workspace_path"] as? String ?? "archivo"
+            let file = (path as NSString).lastPathComponent
+            return (.drive, "Subiendo \(file) a Drive…")
+        case "read_skill":
+            let name = args["name"] as? String ?? "skill"
+            return (.skill, "Leyendo skill «\(name)»…")
+        case "save_skill":
+            let name = args["name"] as? String ?? "skill"
+            return (.skill, "Guardando skill «\(name)»…")
+        case "workspace_list":
+            return (.workspace, "Explorando workspace local…")
+        case "workspace_unzip":
+            let path = args["zip_path"] as? String ?? "archivo.zip"
+            let file = (path as NSString).lastPathComponent
+            return (.workspace, "Descomprimiendo \(file)…")
+        case "workspace_read":
+            let path = args["path"] as? String ?? "archivo"
+            let file = (path as NSString).lastPathComponent
+            return (.workspace, "Leyendo \(file)…")
+        case "workspace_write":
+            let path = args["path"] as? String ?? "archivo"
+            let file = (path as NSString).lastPathComponent
+            return (.workspace, "Editando \(file)…")
+        case "workspace_zip":
+            let out = args["output_zip_path"] as? String ?? "archivo.zip"
+            let file = (out as NSString).lastPathComponent
+            return (.workspace, "Comprimiendo \(file)…")
         default:
             return (.thinking, "Ejecutando \(call.name)…")
         }
@@ -230,6 +350,73 @@ enum AgentToolExecutor {
 
         do {
             switch call.name {
+            case "read_skill":
+                let name = args["name"] as? String ?? ""
+                let out: String = await MainActor.run {
+                    if let skill = SkillStore.shared.find(named: name) {
+                        return "# Skill: \(skill.name)\nDescripción: \(skill.description)\n\n\(skill.instructions)"
+                    }
+                    let available = SkillStore.shared.activeSkills.map(\.name).joined(separator: ", ")
+                    return "No se encontró el skill «\(name)». Disponibles: \(available.isEmpty ? "ninguno" : available)."
+                }
+                return ToolExecutionResult(output: out, stepKind: .skill, stepTitle: "Skill: \(name)")
+
+            case "save_skill":
+                let name = args["name"] as? String ?? ""
+                let desc = args["description"] as? String ?? ""
+                let instructions = args["instructions"] as? String ?? ""
+                let saved = await MainActor.run {
+                    SkillStore.shared.upsert(name: name, description: desc, instructions: instructions)
+                }
+                return ToolExecutionResult(
+                    output: jsonString(["ok": true, "name": saved.name, "description": saved.description]),
+                    stepKind: .skill,
+                    stepTitle: "Guardó skill «\(saved.name)»"
+                )
+
+            case "workspace_list":
+                let subpath = args["subpath"] as? String ?? ""
+                let items = try WorkspaceManager.listFiles(subpath: subpath)
+                return ToolExecutionResult(output: jsonString(items), stepKind: .workspace, stepTitle: "Workspace local")
+
+            case "workspace_unzip":
+                let zipPath = args["zip_path"] as? String ?? ""
+                let dest = args["destination_folder"] as? String
+                let extracted = try WorkspaceManager.unzip(zipPath: zipPath, destinationFolder: dest)
+                let file = (zipPath as NSString).lastPathComponent
+                return ToolExecutionResult(
+                    output: jsonString(["ok": true, "extracted_count": extracted.count, "files": Array(extracted.prefix(100))]),
+                    stepKind: .workspace,
+                    stepTitle: "Descomprimió \(file)"
+                )
+
+            case "workspace_read":
+                let path = args["path"] as? String ?? ""
+                let text = try WorkspaceManager.readText(at: path)
+                let file = (path as NSString).lastPathComponent
+                return ToolExecutionResult(output: text, stepKind: .workspace, stepTitle: "Leyó \(file)")
+
+            case "workspace_write":
+                let path = args["path"] as? String ?? ""
+                let content = args["content"] as? String ?? ""
+                try WorkspaceManager.writeText(content, to: path)
+                let file = (path as NSString).lastPathComponent
+                return ToolExecutionResult(
+                    output: jsonString(["ok": true, "path": path]),
+                    stepKind: .workspace,
+                    stepTitle: "Editó \(file)"
+                )
+
+            case "workspace_zip":
+                let folder = args["folder_path"] as? String ?? ""
+                let outZip = args["output_zip_path"] as? String ?? "archivo.zip"
+                let url = try WorkspaceManager.zip(folderPath: folder, outputZipPath: outZip)
+                return ToolExecutionResult(
+                    output: jsonString(["ok": true, "zip_path": outZip, "file_name": url.lastPathComponent]),
+                    stepKind: .workspace,
+                    stepTitle: "Creó \(url.lastPathComponent)"
+                )
+
             case "github_list_repos":
                 let limit = args["limit"] as? Int ?? 20
                 let out = try await GitHubClient.listRepos(token: credentials.githubToken, limit: limit)
@@ -254,18 +441,32 @@ enum AgentToolExecutor {
                 let owner = args["owner"] as? String ?? ""
                 let repo = args["repo"] as? String ?? ""
                 let path = args["path"] as? String ?? ""
-                let content = args["content"] as? String ?? ""
                 let message = args["message"] as? String ?? "Update \(path)"
-                let out = try await GitHubClient.writeFile(
-                    token: credentials.githubToken,
-                    owner: owner,
-                    repo: repo,
-                    path: path,
-                    content: content,
-                    message: message
-                )
+                let wsPath = (args["workspace_path"] as? String)?.trimmed ?? ""
+                let out: String
+                if !wsPath.isEmpty {
+                    let data = try WorkspaceManager.readData(at: wsPath)
+                    out = try await GitHubClient.writeData(
+                        token: credentials.githubToken,
+                        owner: owner,
+                        repo: repo,
+                        path: path,
+                        data: data,
+                        message: message
+                    )
+                } else {
+                    let content = args["content"] as? String ?? ""
+                    out = try await GitHubClient.writeFile(
+                        token: credentials.githubToken,
+                        owner: owner,
+                        repo: repo,
+                        path: path,
+                        content: content,
+                        message: message
+                    )
+                }
                 let file = (path as NSString).lastPathComponent
-                return ToolExecutionResult(output: out, stepKind: .github, stepTitle: "Editó \(file)")
+                return ToolExecutionResult(output: out, stepKind: .github, stepTitle: "Subió \(file) a GitHub")
 
             case "drive_list_files":
                 let query = args["query"] as? String
@@ -310,6 +511,27 @@ enum AgentToolExecutor {
                 )
                 return ToolExecutionResult(output: out, stepKind: .drive, stepTitle: fileID == nil ? "Creó «\(name)» en Drive" : "Actualizó archivo en Drive")
 
+            case "drive_download_file":
+                let fileID = args["file_id"] as? String ?? ""
+                let wsPath = args["workspace_path"] as? String
+                let out = try await GoogleDriveClient.downloadFile(token: credentials.driveToken, fileID: fileID, workspacePath: wsPath)
+                return ToolExecutionResult(output: out, stepKind: .drive, stepTitle: "Descargó de Drive")
+
+            case "drive_upload_workspace_file":
+                let wsPath = args["workspace_path"] as? String ?? ""
+                let fileID = args["file_id"] as? String
+                let name = args["name"] as? String
+                let parentID = args["parent_id"] as? String
+                let out = try await GoogleDriveClient.uploadWorkspaceFile(
+                    token: credentials.driveToken,
+                    workspacePath: wsPath,
+                    fileID: fileID,
+                    name: name,
+                    parentID: parentID
+                )
+                let file = (wsPath as NSString).lastPathComponent
+                return ToolExecutionResult(output: out, stepKind: .drive, stepTitle: "Subió \(file) a Drive")
+
             default:
                 return ToolExecutionResult(
                     output: "Error: herramienta desconocida (\(call.name)).",
@@ -318,7 +540,12 @@ enum AgentToolExecutor {
                 )
             }
         } catch {
-            let kind: AgentStep.Kind = call.name.hasPrefix("github_") ? .github : .drive
+            let kind: AgentStep.Kind
+            if call.name.hasPrefix("github_") { kind = .github }
+            else if call.name.hasPrefix("drive_") { kind = .drive }
+            else if call.name.hasPrefix("workspace_") { kind = .workspace }
+            else if call.name.hasSuffix("_skill") { kind = .skill }
+            else { kind = .thinking }
             return ToolExecutionResult(
                 output: "Error ejecutando \(call.name): \(error.localizedDescription)",
                 stepKind: kind,
@@ -391,6 +618,10 @@ private enum GitHubClient {
     }
 
     static func writeFile(token: String, owner: String, repo: String, path: String, content: String, message: String) async throws -> String {
+        try await writeData(token: token, owner: owner, repo: repo, path: path, data: Data(content.utf8), message: message)
+    }
+
+    static func writeData(token: String, owner: String, repo: String, path: String, data: Data, message: String) async throws -> String {
         let cleanPath = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let encodedPath = cleanPath.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? cleanPath
         let urlString = "https://api.github.com/repos/\(owner)/\(repo)/contents/\(encodedPath)"
@@ -404,7 +635,7 @@ private enum GitHubClient {
 
         var body: [String: Any] = [
             "message": message,
-            "content": Data(content.utf8).base64EncodedString()
+            "content": data.base64EncodedString()
         ]
         if let existingSHA { body["sha"] = existingSHA }
 
@@ -549,6 +780,82 @@ private enum GoogleDriveClient {
         let (data, response) = try await URLSession.shared.data(for: req)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw ToolError.message("No se pudo crear el archivo en Google Drive.")
+        }
+        return String(data: data, encoding: .utf8) ?? "{}"
+    }
+
+    static func downloadFile(token: String, fileID: String, workspacePath: String?) async throws -> String {
+        let metaURL = URL(string: "https://www.googleapis.com/drive/v3/files/\(fileID.trimmed)?fields=id,name,mimeType")!
+        let metaData = try await request(url: metaURL, token: token)
+        let meta = (try? JSONSerialization.jsonObject(with: metaData)) as? [String: Any]
+        let remoteName = (meta?["name"] as? String)?.trimmed ?? "archivo_drive"
+        let mime = meta?["mimeType"] as? String ?? "application/octet-stream"
+
+        let contentURL = URL(string: "https://www.googleapis.com/drive/v3/files/\(fileID.trimmed)?alt=media")!
+        let data = try await request(url: contentURL, token: token)
+
+        let targetPath = (workspacePath?.trimmed.isEmpty == false) ? workspacePath!.trimmed : remoteName
+        _ = try WorkspaceManager.saveData(data, to: targetPath)
+        return jsonString([
+            "ok": true,
+            "workspace_path": targetPath,
+            "name": remoteName,
+            "mimeType": mime,
+            "bytes": data.count
+        ])
+    }
+
+    static func uploadWorkspaceFile(token: String, workspacePath: String, fileID: String?, name: String?, parentID: String?) async throws -> String {
+        let fileData = try WorkspaceManager.readData(at: workspacePath)
+        let resolvedName = (name?.trimmed.isEmpty == false) ? name!.trimmed : (workspacePath as NSString).lastPathComponent
+        let ext = (resolvedName as NSString).pathExtension.lowercased()
+        let mimeType: String
+        switch ext {
+        case "zip": mimeType = "application/zip"
+        case "json": mimeType = "application/json"
+        case "md", "txt", "swift", "py", "js", "ts", "html", "css": mimeType = "text/plain"
+        case "pdf": mimeType = "application/pdf"
+        default: mimeType = "application/octet-stream"
+        }
+
+        if let fileID, !fileID.trimmed.isEmpty {
+            let url = URL(string: "https://www.googleapis.com/upload/drive/v3/files/\(fileID.trimmed)?uploadType=media&fields=id,name")!
+            var req = URLRequest(url: url)
+            req.httpMethod = "PATCH"
+            req.setValue("Bearer \(token.trimmed)", forHTTPHeaderField: "Authorization")
+            req.setValue(mimeType, forHTTPHeaderField: "Content-Type")
+            req.httpBody = fileData
+            let (data, response) = try await URLSession.shared.data(for: req)
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                throw ToolError.message("No se pudo actualizar el archivo en Google Drive.")
+            }
+            return String(data: data, encoding: .utf8) ?? "{}"
+        }
+
+        var metadata: [String: Any] = ["name": resolvedName, "mimeType": mimeType]
+        if let parentID, !parentID.trimmed.isEmpty {
+            metadata["parents"] = [parentID.trimmed]
+        }
+        let boundary = "LauvDriveBoundary-\(UUID().uuidString)"
+        let metaJSON = try JSONSerialization.data(withJSONObject: metadata)
+
+        var body = Data()
+        body.append(Data("--\(boundary)\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n".utf8))
+        body.append(metaJSON)
+        body.append(Data("\r\n--\(boundary)\r\nContent-Type: \(mimeType)\r\n\r\n".utf8))
+        body.append(fileData)
+        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+
+        let url = URL(string: "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name")!
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("Bearer \(token.trimmed)", forHTTPHeaderField: "Authorization")
+        req.setValue("multipart/related; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        req.httpBody = body
+
+        let (data, response) = try await URLSession.shared.data(for: req)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw ToolError.message("No se pudo subir el archivo a Google Drive.")
         }
         return String(data: data, encoding: .utf8) ?? "{}"
     }

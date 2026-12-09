@@ -9,6 +9,7 @@ struct FileAttachment: Identifiable, Equatable, Sendable, Codable {
     enum Kind: String, Codable, Sendable {
         case pdf
         case text
+        case zip
     }
 
     var id = UUID()
@@ -70,14 +71,14 @@ enum AttachmentLoader {
     /// Tipos que acepta el selector de archivos: PDF, imágenes, texto, CSV, JSON, Markdown y código fuente.
     static let allowedTypes: [UTType] = {
         var types: [UTType] = [
-            .pdf, .image, .text, .plainText, .utf8PlainText, .commaSeparatedText, .tabSeparatedText,
+            .pdf, .zip, .image, .text, .plainText, .utf8PlainText, .commaSeparatedText, .tabSeparatedText,
             .json, .xml, .yaml, .html, .sourceCode, .swiftSource, .pythonScript, .javaScript,
             .cSource, .cPlusPlusSource, .shellScript
         ]
         let extensions = [
             "md", "markdown", "txt", "csv", "json", "swift", "py", "js", "jsx", "ts", "tsx", "java", "kt", "kts",
             "go", "rs", "rb", "php", "cs", "c", "h", "cpp", "hpp", "m", "mm", "sh", "sql", "css", "scss",
-            "yml", "yaml", "toml", "ini", "log", "tex", "r", "dart", "lua", "gradle"
+            "yml", "yaml", "toml", "ini", "log", "tex", "r", "dart", "lua", "gradle", "zip"
         ]
         types.append(contentsOf: extensions.compactMap { UTType(filenameExtension: $0) })
         return types
@@ -114,6 +115,14 @@ enum AttachmentLoader {
             ))
         }
 
+        if ext == "zip" {
+            _ = try? WorkspaceManager.saveData(data, to: name)
+            return .file(FileAttachment(
+                name: name, kind: .zip, mimeType: "application/zip",
+                byteCount: data.count, data: data, text: nil
+            ))
+        }
+
         if imageExtensions.contains(ext) {
             guard let prepared = ImageUtils.prepare(data) else { throw AttachmentError.unsupported(name) }
             return .image(prepared)
@@ -142,11 +151,27 @@ struct FileChip: View {
     let file: FileAttachment
     var onRemove: (() -> Void)? = nil
 
+    private var iconName: String {
+        switch file.kind {
+        case .pdf: return "doc.richtext.fill"
+        case .text: return "doc.text.fill"
+        case .zip: return "doc.zipper"
+        }
+    }
+
+    private var iconColor: Color {
+        switch file.kind {
+        case .pdf: return .red
+        case .text: return .blue
+        case .zip: return .orange
+        }
+    }
+
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: file.kind == .pdf ? "doc.richtext.fill" : "doc.text.fill")
+            Image(systemName: iconName)
                 .font(.system(size: 18))
-                .foregroundStyle(file.kind == .pdf ? Color.red : Color.blue)
+                .foregroundStyle(iconColor)
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(file.name)

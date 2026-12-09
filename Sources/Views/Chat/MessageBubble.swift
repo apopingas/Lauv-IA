@@ -468,6 +468,8 @@ struct AgentActivityView: View {
         case .drive: return "folder"
         case .writing: return "text.cursor"
         case .image: return "wand.and.stars"
+        case .skill: return "sparkles"
+        case .workspace: return "archivebox"
         }
     }
 }
