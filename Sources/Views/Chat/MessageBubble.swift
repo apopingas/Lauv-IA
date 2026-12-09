@@ -464,6 +464,8 @@ struct AgentActivityView: View {
         case .webRead: return "link"
         case .webSearch: return "globe"
         case .files: return "paperclip"
+        case .github: return "chevron.left.forwardslash.chevron.right"
+        case .drive: return "folder"
         case .writing: return "text.cursor"
         case .image: return "wand.and.stars"
         }

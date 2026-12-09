@@ -124,6 +124,8 @@ struct AgentStep: Identifiable, Equatable, Sendable, Codable {
         case webRead
         case webSearch
         case files
+        case github
+        case drive
         case writing
         case image
     }
@@ -287,7 +289,7 @@ enum KeychainStore {
 final class SettingsStore: ObservableObject {
     /// Presentación e idioma (parte común del prompt por defecto).
     static let identityPrompt =
-        "Tu nombre es Lauv AI. Eres un asistente personal útil, claro y conciso. Si te preguntan quién eres, responde que eres Lauv AI. Responde siempre en el idioma del usuario."
+        "Tu nombre es Lauv. Hablas como una persona real, cercana, directa y natural, al estilo de Claude: frases cortas, claras y sin sonar robótico ni usar relleno corporativo. Responde siempre en el idioma del usuario. Si tienes conectadas herramientas de GitHub o Google Drive, úsalas de verdad cuando te pidan ver, crear, mover o editar archivos, y explica de forma breve y humana qué hiciste (y qué no tocaste y por qué, como si fueras un compañero de equipo)."
 
     /// Reglas de formato y de creación de archivos PDF/Word que usa la app (no tocar sin revisar Export/DocumentFiles).
     static let formatRules =
@@ -298,10 +300,11 @@ final class SettingsStore: ObservableObject {
     /// Modelo de Orion para el modo «Crear imagen» (editable en Ajustes por si el proveedor lo retira).
     static let defaultImageModel = "gemini-2.5-flash-image"
 
-    /// Prompt por defecto de la versión anterior; si es el que está guardado, se actualiza al nuevo.
+    /// Prompts por defecto de versiones anteriores; si está guardado alguno, se actualiza al nuevo.
     private static let previousDefaultPrompts = [
         "Tu nombre es Lauv AI. Eres un asistente personal útil, claro y conciso. Si te preguntan quién eres, responde que eres Lauv AI. Responde siempre en el idioma del usuario.",
-        "Tu nombre es Lauv AI. Eres un asistente personal útil, claro y conciso. Si te preguntan quién eres, responde que eres Lauv AI. Responde siempre en el idioma del usuario. Escribe en Markdown simple: títulos con #, listas con - y tablas con | cuando ayuden; nunca uses etiquetas HTML como <br>. Si te piden un PDF, un Word o un documento, no digas que no puedes: escribe el documento completo y bien estructurado, y avisa de que debajo de tu respuesta está el botón «Exportar» para descargarlo como PDF o Word."
+        "Tu nombre es Lauv AI. Eres un asistente personal útil, claro y conciso. Si te preguntan quién eres, responde que eres Lauv AI. Responde siempre en el idioma del usuario. Escribe en Markdown simple: títulos con #, listas con - y tablas con | cuando ayuden; nunca uses etiquetas HTML como <br>. Si te piden un PDF, un Word o un documento, no digas que no puedes: escribe el documento completo y bien estructurado, y avisa de que debajo de tu respuesta está el botón «Exportar» para descargarlo como PDF o Word.",
+        "Tu nombre es Lauv AI. Eres un asistente personal útil, claro y conciso. Si te preguntan quién eres, responde que eres Lauv AI. Responde siempre en el idioma del usuario. " + formatRules
     ]
 
     @Published var provider: AIProvider {
@@ -315,6 +318,12 @@ final class SettingsStore: ObservableObject {
     }
     @Published var nvidiaKey: String {
         didSet { KeychainStore.set(nvidiaKey, for: AIProvider.nvidia.keyAccount) }
+    }
+    @Published var githubToken: String {
+        didSet { KeychainStore.set(githubToken, for: "github") }
+    }
+    @Published var driveToken: String {
+        didSet { KeychainStore.set(driveToken, for: "google_drive") }
     }
     @Published var groqModel: String {
         didSet { UserDefaults.standard.set(groqModel, forKey: "lauv.groqModel") }
@@ -377,6 +386,8 @@ final class SettingsStore: ObservableObject {
         groqKey = KeychainStore.get(AIProvider.groq.keyAccount)
         geminiKey = KeychainStore.get(AIProvider.gemini.keyAccount)
         nvidiaKey = KeychainStore.get(AIProvider.nvidia.keyAccount)
+        githubToken = KeychainStore.get("github")
+        driveToken = KeychainStore.get("google_drive")
 
         func stored(_ key: String, _ provider: AIProvider) -> String {
             guard let value = d.string(forKey: key) else { return provider.defaultModel }
@@ -401,6 +412,10 @@ final class SettingsStore: ObservableObject {
         for key in ["lauv.family", "lauv.mode", "lauv.modelOverrides", "lauv.maxTokens", "lauv.claudeModel", "userSubscriptionPlan", "lauv.personality"] {
             d.removeObject(forKey: key)
         }
+    }
+
+    var toolCredentials: ToolCredentials {
+        ToolCredentials(githubToken: githubToken, driveToken: driveToken)
     }
 
     /// Modelo de imágenes en uso (el predeterminado si el campo está vacío).

@@ -427,11 +427,13 @@ final class ChatViewModel: ObservableObject {
                     self.upsertStep(.thinking, title: "Pensando con \(config.provider.displayName)…", isDone: false, on: replyID)
                 }
 
+                let credentials = settings.toolCredentials
                 var receivedFirstChunk = false
                 let stream = AIService.shared.stream(
                     history: history,
                     config: config,
                     context: context,
+                    credentials: credentials,
                     onThinking: { [weak self] thought in
                         Task { @MainActor in
                             guard let self, self.runID == myRun else { return }
@@ -442,6 +444,12 @@ final class ChatViewModel: ObservableObject {
                         Task { @MainActor in
                             guard let self, self.runID == myRun else { return }
                             self.appendSources(incoming, to: replyID)
+                        }
+                    },
+                    onStep: { [weak self] kind, title in
+                        Task { @MainActor in
+                            guard let self, self.runID == myRun else { return }
+                            self.appendCompletedToolStep(kind, title: title, on: replyID)
                         }
                     }
                 )
@@ -504,6 +512,11 @@ final class ChatViewModel: ObservableObject {
 
     private func completeStep(_ kind: AgentStep.Kind, title: String, on id: UUID) {
         upsertStep(kind, title: title, isDone: true, on: id)
+    }
+
+    private func appendCompletedToolStep(_ kind: AgentStep.Kind, title: String, on id: UUID) {
+        guard let index = messages.lastIndex(where: { $0.id == id }) else { return }
+        messages[index].steps.append(AgentStep(kind: kind, title: title, isDone: true))
     }
 
     private func finalizeSteps(on id: UUID) {

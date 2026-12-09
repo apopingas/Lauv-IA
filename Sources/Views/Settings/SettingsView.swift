@@ -61,6 +61,26 @@ struct SettingsView: View {
                         providerCard(.gemini)
                         providerCard(.nvidia)
 
+                        GlassCard(title: "Conexiones del Agente (GitHub y Drive)", icon: "link.badge.plus") {
+                            SecureField("Token de GitHub (ghp_… o github_pat_…)", text: $settings.githubToken)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .glassField()
+                            Text("Permite a Lauv leer y editar archivos en tus repositorios. Créalo en github.com/settings/tokens (con permiso repo).")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+
+                            Divider().opacity(0.3)
+
+                            SecureField("Access Token de Google Drive", text: $settings.driveToken)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .glassField()
+                            Text("Permite organizar carpetas, mover, leer y crear documentos en tu Drive. Consíguelo en developers.google.com/oauthplayground (scope: drive).")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+
                         GlassCard(title: "Sobre mí (Memoria personal)", icon: "person.badge.shield.checkmark") {
                             TextEditor(text: $settings.personalMemory)
                                 .focused($focusedField, equals: .memory)

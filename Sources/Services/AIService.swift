@@ -123,13 +123,15 @@ struct AIService: Sendable {
     }
 
     /// Devuelve los fragmentos de texto según llegan (streaming).
-    /// `context` añade enlaces de YouTube y texto de páginas web al último mensaje (solo Orion).
+    /// Si `credentials.hasAny` es true, habilita llamadas a herramientas de GitHub y Google Drive en bucle de agente.
     func stream(
         history: [ChatMessage],
         config: AIConfig,
         context: MessageContext = .empty,
+        credentials: ToolCredentials = .empty,
         onThinking: (@Sendable (String) -> Void)? = nil,
-        onSources: (@Sendable ([WebSource]) -> Void)? = nil
+        onSources: (@Sendable ([WebSource]) -> Void)? = nil,
+        onStep: (@Sendable (AgentStep.Kind, String) -> Void)? = nil
     ) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
@@ -144,22 +146,37 @@ struct AIService: Sendable {
                     )
                     guard !turns.isEmpty else { throw AIError.emptyResponse }
 
-                    let request = try Self.buildRequest(turns: turns, key: key, config: config, stream: true, context: context)
-                    let format: StreamFormat
-                    switch config.provider {
-                    case .groq, .nvidia: format = .openAI
-                    case .gemini: format = .gemini
+                    if credentials.hasAny {
+                        try await self.runAgentLoop(
+                            turns: turns,
+                            key: key,
+                            config: config,
+                            context: context,
+                            credentials: credentials,
+                            onText: { text in _ = continuation.yield(text) },
+                            onThinking: onThinking,
+                            onSources: onSources,
+                            onStep: onStep
+                        )
+                    } else {
+                        let request = try Self.buildRequest(turns: turns, key: key, config: config, stream: true, context: context)
+                        let format: StreamFormat
+                        switch config.provider {
+                        case .groq, .nvidia: format = .openAI
+                        case .gemini: format = .gemini
+                        }
+                        let _ = try await self.consume(
+                            request,
+                            format: format,
+                            config: config,
+                            allowEmptyText: false,
+                            onText: { text in
+                                _ = continuation.yield(text)
+                            },
+                            onThinking: onThinking,
+                            onSources: onSources
+                        )
                     }
-                    try await self.consume(
-                        request,
-                        format: format,
-                        config: config,
-                        onText: { text in
-                            _ = continuation.yield(text)
-                        },
-                        onThinking: onThinking,
-                        onSources: onSources
-                    )
                     continuation.finish()
                 } catch {
                     continuation.finish(throwing: error)
@@ -571,14 +588,175 @@ struct AIService: Sendable {
 
     // MARK: Lectura del streaming (SSE)
 
+    private func runAgentLoop(
+        turns: [ChatMessage],
+        key: String,
+        config: AIConfig,
+        context: MessageContext,
+        credentials: ToolCredentials,
+        onText: @escaping (String) -> Void,
+        onThinking: (@Sendable (String) -> Void)?,
+        onSources: (@Sendable ([WebSource]) -> Void)?,
+        onStep: (@Sendable (AgentStep.Kind, String) -> Void)?
+    ) async throws {
+        let maxRounds = 8
+        let system = config.systemPrompt.trimmed
+
+        switch config.provider {
+        case .groq, .nvidia:
+            let tools = AgentToolRegistry.openAITools(for: credentials)
+            let endpoint = config.provider == .nvidia
+                ? "https://integrate.api.nvidia.com/v1/chat/completions"
+                : "https://api.groq.com/openai/v1/chat/completions"
+
+            var messages: [[String: Any]] = []
+            if !system.isEmpty { messages.append(["role": "system", "content": system]) }
+            for turn in turns {
+                messages.append(["role": turn.role.rawValue, "content": turn.text])
+            }
+
+            for _ in 0..<maxRounds {
+                try Task.checkCancellation()
+                var body: [String: Any] = [
+                    "model": config.model,
+                    "messages": messages,
+                    "temperature": Self.temperature,
+                    "stream": true
+                ]
+                if !tools.isEmpty { body["tools"] = tools }
+
+                let request = try Self.makeRequest(
+                    url: endpoint,
+                    headers: ["Authorization": "Bearer \(key)"],
+                    body: body,
+                    stream: true
+                )
+
+                let toolCalls = try await self.consume(
+                    request,
+                    format: .openAI,
+                    config: config,
+                    allowEmptyText: true,
+                    onText: onText,
+                    onThinking: onThinking,
+                    onSources: onSources
+                )
+                guard !toolCalls.isEmpty else { return }
+
+                let serializedCalls: [[String: Any]] = toolCalls.map { call in
+                    [
+                        "id": call.id,
+                        "type": "function",
+                        "function": [
+                            "name": call.name,
+                            "arguments": call.argumentsJSON
+                        ]
+                    ]
+                }
+                messages.append(["role": "assistant", "content": "", "tool_calls": serializedCalls])
+
+                for call in toolCalls {
+                    try Task.checkCancellation()
+                    let result = await AgentToolExecutor.execute(call, credentials: credentials)
+                    onStep?(result.stepKind, result.stepTitle)
+                    messages.append([
+                        "role": "tool",
+                        "tool_call_id": call.id,
+                        "content": result.output
+                    ])
+                }
+            }
+
+        case .gemini:
+            let name = Self.geminiModelName(config.model)
+            guard let encoded = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else {
+                throw AIError.invalidURL
+            }
+            let tools = AgentToolRegistry.geminiTools(for: credentials)
+            let lastIndex = turns.count - 1
+            var contents: [[String: Any]] = turns.enumerated().map { index, turn in
+                let isCurrentQuestion = index == lastIndex && turn.role == .user
+                var parts: [[String: Any]] = []
+                if isCurrentQuestion {
+                    for videoURL in context.youtubeURLs {
+                        parts.append(["file_data": ["file_uri": videoURL]])
+                    }
+                }
+                for file in turn.files where file.kind == .pdf {
+                    if let data = file.data {
+                        parts.append(["inline_data": ["mime_type": file.mimeType, "data": data.base64EncodedString()]])
+                    }
+                }
+                for image in turn.images {
+                    parts.append(["inlineData": ["mimeType": "image/jpeg", "data": image.base64EncodedString()]])
+                }
+                var text = turn.text
+                if isCurrentQuestion, let block = context.promptBlock {
+                    text = text.isEmpty ? block : block + "\n\n" + text
+                }
+                if !text.isEmpty { parts.append(["text": text]) }
+                return ["role": turn.role == .user ? "user" : "model", "parts": parts]
+            }
+
+            for _ in 0..<maxRounds {
+                try Task.checkCancellation()
+                var body: [String: Any] = [
+                    "contents": contents,
+                    "generationConfig": ["temperature": Self.temperature]
+                ]
+                if !system.isEmpty { body["systemInstruction"] = ["parts": [["text": system]]] }
+                if !tools.isEmpty { body["tools"] = tools }
+
+                let request = try Self.makeRequest(
+                    url: "https://generativelanguage.googleapis.com/v1beta/models/\(encoded):streamGenerateContent?alt=sse",
+                    headers: ["x-goog-api-key": key],
+                    body: body,
+                    stream: true
+                )
+
+                let toolCalls = try await self.consume(
+                    request,
+                    format: .gemini,
+                    config: config,
+                    allowEmptyText: true,
+                    onText: onText,
+                    onThinking: onThinking,
+                    onSources: onSources
+                )
+                guard !toolCalls.isEmpty else { return }
+
+                let modelParts: [[String: Any]] = toolCalls.map { call in
+                    let argsObj = (try? JSONSerialization.jsonObject(with: Data(call.argumentsJSON.utf8))) as? [String: Any] ?? [:]
+                    return ["functionCall": ["name": call.name, "args": argsObj]]
+                }
+                contents.append(["role": "model", "parts": modelParts])
+
+                var responseParts: [[String: Any]] = []
+                for call in toolCalls {
+                    try Task.checkCancellation()
+                    let result = await AgentToolExecutor.execute(call, credentials: credentials)
+                    onStep?(result.stepKind, result.stepTitle)
+                    responseParts.append([
+                        "functionResponse": [
+                            "name": call.name,
+                            "response": ["result": result.output]
+                        ]
+                    ])
+                }
+                contents.append(["role": "user", "parts": responseParts])
+            }
+        }
+    }
+
     private func consume(
         _ request: URLRequest,
         format: StreamFormat,
         config: AIConfig,
+        allowEmptyText: Bool,
         onText: @escaping (String) -> Void,
         onThinking: (@Sendable (String) -> Void)?,
         onSources: (@Sendable ([WebSource]) -> Void)?
-    ) async throws {
+    ) async throws -> [ToolCallRequest] {
         do {
             let (bytes, response) = try await session.bytes(for: request)
             guard let http = response as? HTTPURLResponse else { throw AIError.emptyResponse }
@@ -599,6 +777,8 @@ struct AIService: Sendable {
 
             var receivedText = false
             var splitter = ThinkTagSplitter()
+            var openAIToolAccumulators: [Int: (id: String, name: String, args: String)] = [:]
+            var geminiToolCalls: [ToolCallRequest] = []
 
             for try await line in bytes.lines {
                 try Task.checkCancellation()
@@ -613,6 +793,12 @@ struct AIService: Sendable {
                 if format == .gemini, let onSources {
                     let sources = Self.extractGroundingSources(from: json)
                     if !sources.isEmpty { onSources(sources) }
+                }
+
+                if format == .openAI {
+                    Self.accumulateOpenAIToolCalls(from: json, into: &openAIToolAccumulators)
+                } else if format == .gemini {
+                    geminiToolCalls.append(contentsOf: Self.extractGeminiFunctionCalls(from: json))
                 }
 
                 let delta = try Self.extractStreamDelta(from: json, format: format)
@@ -640,11 +826,66 @@ struct AIService: Sendable {
                 onText(remainder.text)
             }
 
-            if !receivedText { throw AIError.emptyResponse }
+            let collectedCalls: [ToolCallRequest]
+            if format == .openAI {
+                collectedCalls = openAIToolAccumulators.keys.sorted().compactMap { idx in
+                    guard let entry = openAIToolAccumulators[idx], !entry.name.isEmpty else { return nil }
+                    return ToolCallRequest(
+                        id: entry.id.isEmpty ? "call_\(idx)" : entry.id,
+                        name: entry.name,
+                        argumentsJSON: entry.args.isEmpty ? "{}" : entry.args
+                    )
+                }
+            } else {
+                collectedCalls = geminiToolCalls
+            }
+
+            if !receivedText && collectedCalls.isEmpty && !allowEmptyText {
+                throw AIError.emptyResponse
+            }
+            return collectedCalls
         } catch let error as URLError {
             if error.code == .cancelled { throw CancellationError() }
             throw AIError.network(error)
         }
+    }
+
+    private static func accumulateOpenAIToolCalls(
+        from json: [String: Any],
+        into map: inout [Int: (id: String, name: String, args: String)]
+    ) {
+        guard
+            let choices = json["choices"] as? [[String: Any]],
+            let delta = choices.first?["delta"] as? [String: Any],
+            let calls = delta["tool_calls"] as? [[String: Any]]
+        else { return }
+
+        for call in calls {
+            let idx = call["index"] as? Int ?? 0
+            var current = map[idx] ?? (id: "", name: "", args: "")
+            if let id = call["id"] as? String, !id.isEmpty { current.id = id }
+            if let fn = call["function"] as? [String: Any] {
+                if let name = fn["name"] as? String, !name.isEmpty { current.name += name }
+                if let args = fn["arguments"] as? String, !args.isEmpty { current.args += args }
+            }
+            map[idx] = current
+        }
+    }
+
+    private static func extractGeminiFunctionCalls(from json: [String: Any]) -> [ToolCallRequest] {
+        guard let candidate = (json["candidates"] as? [[String: Any]])?.first else { return [] }
+        let parts = ((candidate["content"] as? [String: Any])?["parts"] as? [[String: Any]]) ?? []
+        var calls: [ToolCallRequest] = []
+        for part in parts {
+            guard let fc = part["functionCall"] as? [String: Any],
+                  let name = fc["name"] as? String, !name.isEmpty
+            else { continue }
+            let argsObj = fc["args"] as? [String: Any] ?? [:]
+            let argsData = (try? JSONSerialization.data(withJSONObject: argsObj)) ?? Data("{}".utf8)
+            let argsString = String(data: argsData, encoding: .utf8) ?? "{}"
+            calls.append(ToolCallRequest(id: UUID().uuidString, name: name, argumentsJSON: argsString))
+        }
+        return calls
     }
 
     private static func extractGroundingSources(from json: [String: Any]) -> [WebSource] {
