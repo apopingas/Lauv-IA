@@ -13,9 +13,11 @@ struct ContentView: View {
     @StateObject private var dictation = DictationManager()
     @ObservedObject private var speech = SpeechPlayer.shared
     @ObservedObject private var router = AppRouter.shared
+    @ObservedObject private var artifactStore = ArtifactStore.shared
     @FocusState private var inputFocused: Bool
 
     @State private var showSettings = false
+    @State private var showArtifacts = false
     @State private var showPhotoPicker = false
     @State private var showCamera = false
     @State private var showLiveCall = false
@@ -183,6 +185,9 @@ struct ContentView: View {
             SettingsView()
                 .environmentObject(settings)
         }
+        .sheet(isPresented: $showArtifacts) {
+            ArtifactsZoneView()
+        }
         .sheet(isPresented: $showSetup) {
             KeySetupWizard()
                 .environmentObject(settings)
@@ -256,8 +261,24 @@ struct ContentView: View {
 
             Spacer(minLength: 0)
 
-            // Bloque 3: cápsula independiente con las dos acciones.
+            // Bloque 3: cápsula independiente con acciones.
             HStack(spacing: 2) {
+                Button {
+                    showArtifacts = true
+                } label: {
+                    ZStack(alignment: .topTrailing) {
+                        Image(systemName: "sparkles.rectangle.stack")
+                        if !artifactStore.artifacts.isEmpty {
+                            Circle()
+                                .fill(settings.provider.accentColor)
+                                .frame(width: 7, height: 7)
+                                .offset(x: 4, y: -3)
+                        }
+                    }
+                }
+                .buttonStyle(HeaderActionButtonStyle())
+                .accessibilityLabel("Artifacts y archivos")
+
                 Button {
                     chat.newConversation()
                 } label: {

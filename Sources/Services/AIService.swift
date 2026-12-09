@@ -131,7 +131,8 @@ struct AIService: Sendable {
         credentials: ToolCredentials = .empty,
         onThinking: (@Sendable (String) -> Void)? = nil,
         onSources: (@Sendable ([WebSource]) -> Void)? = nil,
-        onStep: (@Sendable (AgentStep.Kind, String, Bool) -> Void)? = nil
+        onStep: (@Sendable (AgentStep.Kind, String, Bool) -> Void)? = nil,
+        onArtifact: (@Sendable (ArtifactItem) -> Void)? = nil
     ) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
@@ -156,7 +157,8 @@ struct AIService: Sendable {
                             onText: { text in _ = continuation.yield(text) },
                             onThinking: onThinking,
                             onSources: onSources,
-                            onStep: onStep
+                            onStep: onStep,
+                            onArtifact: onArtifact
                         )
                     } else {
                         let request = try Self.buildRequest(turns: turns, key: key, config: config, stream: true, context: context)
@@ -199,7 +201,11 @@ struct AIService: Sendable {
             return true
         }
         let lastText = turns.last(where: { $0.role == .user })?.text.lowercased() ?? ""
-        let keywords = ["skill", "habilidad", "zip", "descomprim", "comprim", "workspace"]
+        let keywords = [
+            "skill", "habilidad", "zip", "descomprim", "comprim", "workspace",
+            "artifact", "html", "página web", "pagina web", "sitio web", "diagrama", "svg",
+            "http://", "https://", "descarga"
+        ]
         return keywords.contains(where: { lastText.contains($0) })
     }
 
@@ -616,9 +622,10 @@ struct AIService: Sendable {
         onText: @escaping (String) -> Void,
         onThinking: (@Sendable (String) -> Void)?,
         onSources: (@Sendable ([WebSource]) -> Void)?,
-        onStep: (@Sendable (AgentStep.Kind, String, Bool) -> Void)?
+        onStep: (@Sendable (AgentStep.Kind, String, Bool) -> Void)?,
+        onArtifact: (@Sendable (ArtifactItem) -> Void)?
     ) async throws {
-        let maxRounds = 8
+        let maxRounds = 16
         let system = config.systemPrompt.trimmed
         var emittedAnyText = false
 
@@ -691,6 +698,7 @@ struct AIService: Sendable {
                     onStep?(preview.kind, preview.title, false)
                     let result = await AgentToolExecutor.execute(call, credentials: credentials)
                     onStep?(result.stepKind, result.stepTitle, true)
+                    if let artifact = result.createdArtifact { onArtifact?(artifact) }
                     messages.append([
                         "role": "tool",
                         "tool_call_id": call.id,
@@ -784,6 +792,7 @@ struct AIService: Sendable {
                     onStep?(preview.kind, preview.title, false)
                     let result = await AgentToolExecutor.execute(call, credentials: credentials)
                     onStep?(result.stepKind, result.stepTitle, true)
+                    if let artifact = result.createdArtifact { onArtifact?(artifact) }
                     responseParts.append([
                         "functionResponse": [
                             "name": call.name,

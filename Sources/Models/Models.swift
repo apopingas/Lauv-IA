@@ -130,6 +130,7 @@ struct AgentStep: Identifiable, Equatable, Sendable, Codable {
         case image
         case skill
         case workspace
+        case artifact
     }
 
     var id = UUID()
@@ -162,6 +163,8 @@ struct ChatMessage: Identifiable, Equatable, Sendable, Codable {
     var steps: [AgentStep] = []
     /// Segundos que tardó el razonamiento.
     var thinkingSeconds: Int = 0
+    /// Artifacts creados en esta respuesta (HTML interactivo, SVG, documentos, código).
+    var artifacts: [ArtifactItem] = []
 
     init(
         role: ChatRole,
@@ -175,7 +178,8 @@ struct ChatMessage: Identifiable, Equatable, Sendable, Codable {
         sources: [WebSource] = [],
         thinking: String = "",
         steps: [AgentStep] = [],
-        thinkingSeconds: Int = 0
+        thinkingSeconds: Int = 0,
+        artifacts: [ArtifactItem] = []
     ) {
         self.role = role
         self.text = text
@@ -189,15 +193,16 @@ struct ChatMessage: Identifiable, Equatable, Sendable, Codable {
         self.thinking = thinking
         self.steps = steps
         self.thinkingSeconds = thinkingSeconds
+        self.artifacts = artifacts
     }
 
     /// Respuesta del asistente todavía sin contenido ni actividad visible.
     var isBlankAssistant: Bool {
-        role == .assistant && !isError && text.isEmpty && generatedImages.isEmpty && thinking.isEmpty && steps.isEmpty
+        role == .assistant && !isError && text.isEmpty && generatedImages.isEmpty && thinking.isEmpty && steps.isEmpty && artifacts.isEmpty
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, role, text, isError, images, files, routedProvider, generatedImages, imageRequest, sources, thinking, steps, thinkingSeconds
+        case id, role, text, isError, images, files, routedProvider, generatedImages, imageRequest, sources, thinking, steps, thinkingSeconds, artifacts
     }
 
     init(from decoder: Decoder) throws {
@@ -215,6 +220,7 @@ struct ChatMessage: Identifiable, Equatable, Sendable, Codable {
         thinking = try c.decodeIfPresent(String.self, forKey: .thinking) ?? ""
         steps = try c.decodeIfPresent([AgentStep].self, forKey: .steps) ?? []
         thinkingSeconds = try c.decodeIfPresent(Int.self, forKey: .thinkingSeconds) ?? 0
+        artifacts = try c.decodeIfPresent([ArtifactItem].self, forKey: .artifacts) ?? []
     }
 }
 
@@ -442,6 +448,7 @@ final class SettingsStore: ObservableObject {
                 prompt += "\n\nSkills instalados (usa `read_skill` cuando alguno aplique para cargar sus instrucciones completas, y `save_skill` si el usuario te enseña una habilidad nueva):\n" + list
             }
         }
+        prompt += "\n\nCuando crees una página web HTML interactiva, un diagrama SVG, un documento extenso o código reutilizable para el usuario, usa la herramienta `create_artifact` para que aparezca como tarjeta interactiva en el chat y en su zona de Artifacts (con visor HTML nativo). Si te dan una URL de un .zip o archivo para descargar al workspace, usa `workspace_download_url`."
         return prompt
     }
 

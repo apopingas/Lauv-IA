@@ -451,6 +451,14 @@ final class ChatViewModel: ObservableObject {
                             guard let self, self.runID == myRun else { return }
                             self.updateToolStep(kind, title: title, isDone: isDone, on: replyID)
                         }
+                    },
+                    onArtifact: { [weak self] artifact in
+                        Task { @MainActor in
+                            guard let self, self.runID == myRun else { return }
+                            if let idx = self.messages.lastIndex(where: { $0.id == replyID }) {
+                                self.messages[idx].artifacts.append(artifact)
+                            }
+                        }
                     }
                 )
                 for try await delta in stream {

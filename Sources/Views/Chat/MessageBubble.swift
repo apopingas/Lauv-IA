@@ -16,6 +16,7 @@ struct MessageBubble: View, Equatable {
     @State private var copied = false
     @State private var shareFile: ShareFile?
     @State private var viewingImage: ViewableImage?
+    @State private var viewingArtifact: ArtifactItem?
     @State private var exportFailed = false
 
     /// Solo se vuelve a dibujar si cambia el mensaje (evita redibujar todas las burbujas en cada fragmento del streaming).
@@ -48,6 +49,9 @@ struct MessageBubble: View, Equatable {
         .sheet(item: $shareFile) { file in
             ShareSheet(url: file.url)
                 .presentationDetents([.medium, .large])
+        }
+        .sheet(item: $viewingArtifact) { artifact in
+            ArtifactViewerSheet(artifact: artifact)
         }
         .fullScreenCover(item: $viewingImage) { item in
             FullscreenImageViewer(imageData: item.data)
@@ -117,6 +121,15 @@ struct MessageBubble: View, Equatable {
                 }
                 assistantBody
                     .foregroundStyle(colorScheme == .dark ? .white : .primary)
+                if !message.artifacts.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(message.artifacts) { artifact in
+                            ArtifactInlineCard(artifact: artifact) {
+                                viewingArtifact = artifact
+                            }
+                        }
+                    }
+                }
                 if !message.sources.isEmpty {
                     sourcesStrip
                 }
@@ -470,6 +483,7 @@ struct AgentActivityView: View {
         case .image: return "wand.and.stars"
         case .skill: return "sparkles"
         case .workspace: return "archivebox"
+        case .artifact: return "sparkles.rectangle.stack"
         }
     }
 }

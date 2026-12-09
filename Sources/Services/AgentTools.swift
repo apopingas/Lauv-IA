@@ -23,6 +23,7 @@ struct ToolExecutionResult: Sendable {
     let output: String
     let stepKind: AgentStep.Kind
     let stepTitle: String
+    var createdArtifact: ArtifactItem? = nil
 }
 
 // MARK: - Esquemas de herramientas (OpenAI / NVIDIA / Groq y Gemini)
@@ -37,6 +38,7 @@ enum AgentToolRegistry {
 
     static func specs(for credentials: ToolCredentials) -> [Spec] {
         var list: [Spec] = []
+        list.append(contentsOf: artifactSpecs)
         list.append(contentsOf: skillSpecs)
         list.append(contentsOf: workspaceSpecs)
         if credentials.hasGitHub { list.append(contentsOf: githubSpecs) }
@@ -85,6 +87,21 @@ enum AgentToolRegistry {
         return declarations.isEmpty ? [] : [["functionDeclarations": declarations]]
     }
 
+    private static let artifactSpecs: [Spec] = [
+        Spec(
+            name: "create_artifact",
+            description: "Crea un Artifact visual o interactivo (página HTML/CSS/JS completa, diagrama SVG, documento Markdown o código) que se muestra como tarjeta en el chat y se abre con visor nativo en la app.",
+            properties: [
+                "title": ["type": "string", "description": "Título corto y claro del Artifact."],
+                "kind": ["type": "string", "description": "Tipo: 'html', 'svg', 'markdown' o 'code'."],
+                "content": ["type": "string", "description": "Contenido completo del Artifact (HTML autocontenido con CSS/JS si es 'html')."],
+                "summary": ["type": "string", "description": "Resumen corto de 3-6 palabras (opcional)."],
+                "language": ["type": "string", "description": "Lenguaje si es tipo 'code' (opcional, ej. 'swift', 'python')."]
+            ],
+            required: ["title", "kind", "content"]
+        )
+    ]
+
     private static let skillSpecs: [Spec] = [
         Spec(
             name: "read_skill",
@@ -107,6 +124,15 @@ enum AgentToolRegistry {
     ]
 
     private static let workspaceSpecs: [Spec] = [
+        Spec(
+            name: "workspace_download_url",
+            description: "Descarga un archivo (como un .zip de kit/skill o documento) desde una URL pública https/http directamente al workspace local.",
+            properties: [
+                "url": ["type": "string", "description": "URL completa del archivo a descargar."],
+                "filename": ["type": "string", "description": "Nombre/ruta relativa con la que guardarlo en el workspace (opcional, ej. 'skill.zip')."]
+            ],
+            required: ["url"]
+        ),
         Spec(
             name: "workspace_list",
             description: "Lista los archivos y carpetas en el workspace local del dispositivo (donde se guardan los .zip adjuntos o descargados).",
@@ -322,6 +348,11 @@ enum AgentToolExecutor {
         case "save_skill":
             let name = args["name"] as? String ?? "skill"
             return (.skill, "Guardando skill «\(name)»…")
+        case "create_artifact":
+            let title = args["title"] as? String ?? "Artifact"
+            return (.artifact, "Creando «\(title)»…")
+        case "workspace_download_url":
+            return (.workspace, "Descargando archivo…")
         case "workspace_list":
             return (.workspace, "Explorando workspace local…")
         case "workspace_unzip":
@@ -350,6 +381,29 @@ enum AgentToolExecutor {
 
         do {
             switch call.name {
+            case "create_artifact":
+                let title = (args["title"] as? String)?.trimmed ?? "Artifact"
+                let kindRaw = (args["kind"] as? String)?.lowercased().trimmed ?? "html"
+                let kind = ArtifactItem.Kind(rawValue: kindRaw) ?? .html
+                let content = args["content"] as? String ?? ""
+                let summary = args["summary"] as? String ?? ""
+                let language = args["language"] as? String
+                let item = await MainActor.run {
+                    ArtifactStore.shared.upsert(
+                        title: title,
+                        kind: kind,
+                        content: content,
+                        summary: summary,
+                        language: language
+                    )
+                }
+                return ToolExecutionResult(
+                    output: jsonString(["ok": true, "artifact_id": item.id.uuidString, "title": item.title, "kind": item.kind.rawValue]),
+                    stepKind: .artifact,
+                    stepTitle: "Creó «\(item.title)»",
+                    createdArtifact: item
+                )
+
             case "read_skill":
                 let name = args["name"] as? String ?? ""
                 let out: String = await MainActor.run {
@@ -372,6 +426,28 @@ enum AgentToolExecutor {
                     output: jsonString(["ok": true, "name": saved.name, "description": saved.description]),
                     stepKind: .skill,
                     stepTitle: "Guardó skill «\(saved.name)»"
+                )
+
+            case "workspace_download_url":
+                let urlString = (args["url"] as? String)?.trimmed ?? ""
+                guard let url = URL(string: urlString),
+                      let scheme = url.scheme?.lowercased(),
+                      scheme == "http" || scheme == "https"
+                else {
+                    throw ToolError.message("URL inválida.")
+                }
+                let (data, response) = try await URLSession.shared.data(from: url)
+                guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                    throw ToolError.message("No se pudo descargar el archivo desde la URL.")
+                }
+                let rawName = (args["filename"] as? String)?.trimmed ?? ""
+                let suggested = url.lastPathComponent.isEmpty ? "descarga.bin" : url.lastPathComponent
+                let fileName = rawName.isEmpty ? suggested : rawName
+                _ = try WorkspaceManager.saveData(data, to: fileName)
+                return ToolExecutionResult(
+                    output: jsonString(["ok": true, "workspace_path": fileName, "bytes": data.count]),
+                    stepKind: .workspace,
+                    stepTitle: "Descargó \(fileName)"
                 )
 
             case "workspace_list":
