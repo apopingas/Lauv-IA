@@ -40,10 +40,11 @@ struct MessageContext: Sendable {
 // MARK: - Enrutamiento automático
 
 enum RequestRouting {
-    /// Un mensaje con archivos, imágenes o enlaces se procesa siempre con Orion (Gemini).
+    /// Solo PDFs, imágenes o enlaces requieren Orion (Gemini); .zip y archivos de texto funcionan con cualquier proveedor.
     static func needsGemini(_ message: ChatMessage) -> Bool {
         guard message.role == .user else { return false }
-        return !message.files.isEmpty || !message.images.isEmpty || !LinkParser.links(in: message.text).isEmpty
+        let hasPDF = message.files.contains { $0.kind == .pdf }
+        return hasPDF || !message.images.isEmpty || !LinkParser.links(in: message.text).isEmpty
     }
 }
 

@@ -21,6 +21,7 @@ export interface UnifiedToolCall {
   id: string;
   name: string;
   arguments: Record<string, unknown>;
+  thoughtSignature?: string;
 }
 
 export interface ModelTurnResult {
@@ -249,7 +250,9 @@ async function callGemini(
       const parts: Array<Record<string, unknown>> = [];
       if (m.content) parts.push({ text: m.content });
       for (const tc of m.toolCalls) {
-        parts.push({ functionCall: { name: tc.name, args: tc.arguments } });
+        const part: Record<string, unknown> = { functionCall: { name: tc.name, args: tc.arguments } };
+        if (tc.thoughtSignature) part.thoughtSignature = tc.thoughtSignature;
+        parts.push(part);
       }
       contents.push({ role: "model", parts });
     } else {
@@ -308,10 +311,12 @@ async function callGemini(
     if (typeof part.text === "string") texts.push(part.text);
     const fnCall = part.functionCall as { name?: string; args?: Record<string, unknown> } | undefined;
     if (fnCall?.name) {
+      const sig = (part.thoughtSignature as string | undefined) ?? (part.thought_signature as string | undefined);
       toolCalls.push({
         id: `gemini_${Date.now()}_${idx}`,
         name: fnCall.name,
-        arguments: fnCall.args ?? {}
+        arguments: fnCall.args ?? {},
+        thoughtSignature: sig
       });
     }
   });

@@ -781,7 +781,11 @@ struct AIService: Sendable {
                 }
                 modelParts.append(contentsOf: toolCalls.map { call in
                     let argsObj = (try? JSONSerialization.jsonObject(with: Data(call.argumentsJSON.utf8))) as? [String: Any] ?? [:]
-                    return ["functionCall": ["name": call.name, "args": argsObj]]
+                    var part: [String: Any] = ["functionCall": ["name": call.name, "args": argsObj]]
+                    if let sig = call.thoughtSignature, !sig.isEmpty {
+                        part["thoughtSignature"] = sig
+                    }
+                    return part
                 })
                 contents.append(["role": "model", "parts": modelParts])
 
@@ -940,7 +944,8 @@ struct AIService: Sendable {
             let argsObj = fc["args"] as? [String: Any] ?? [:]
             let argsData = (try? JSONSerialization.data(withJSONObject: argsObj)) ?? Data("{}".utf8)
             let argsString = String(data: argsData, encoding: .utf8) ?? "{}"
-            calls.append(ToolCallRequest(id: UUID().uuidString, name: name, argumentsJSON: argsString))
+            let sig = (part["thoughtSignature"] as? String) ?? (part["thought_signature"] as? String)
+            calls.append(ToolCallRequest(id: UUID().uuidString, name: name, argumentsJSON: argsString, thoughtSignature: sig))
         }
         return calls
     }

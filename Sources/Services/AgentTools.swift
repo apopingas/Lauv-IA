@@ -17,6 +17,7 @@ struct ToolCallRequest: Sendable {
     let id: String
     let name: String
     let argumentsJSON: String
+    var thoughtSignature: String? = nil
 }
 
 struct ToolExecutionResult: Sendable {
