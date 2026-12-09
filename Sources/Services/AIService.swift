@@ -78,6 +78,7 @@ enum AIError: LocalizedError {
 struct GeneratedImageResult: Sendable {
     let images: [Data]
     let text: String
+    var modelUsed: String? = nil
 }
 
 private enum StreamFormat {
@@ -218,68 +219,85 @@ struct AIService: Sendable {
         return keywords.contains(where: { lastText.contains($0) })
     }
 
-    /// Crea una imagen usando NVIDIA NIM (`black-forest-labs/flux.1-schnell`) con la misma API Key de NVIDIA.
-    /// Si falta la clave de NVIDIA, respalda con Pollinations AI para no bloquear al usuario.
+    /// Crea una imagen usando NVIDIA NIM (`black-forest-labs/flux.1-schnell`, con respaldo automático a
+    /// `flux.1-dev`, `stable-diffusion-3-medium`, Gemini o Pollinations AI si el endpoint devuelve 404 o no está disponible).
     func generateImage(prompt: String, references: [Data], nvidiaKey: String, geminiKey: String, model: String, preferGemini: Bool) async throws -> GeneratedImageResult {
         let nvKey = nvidiaKey.trimmed
         if !nvKey.isEmpty {
-            return try await generateNvidiaFluxImage(prompt: prompt, apiKey: nvKey)
-        }
-        if preferGemini, !geminiKey.trimmed.isEmpty {
             do {
-                return try await generateGeminiImage(prompt: prompt, references: references, apiKey: geminiKey, model: model)
+                return try await generateNvidiaFluxImage(prompt: prompt, apiKey: nvKey)
             } catch let error as AIError {
                 guard Self.shouldFallBackToPollinations(error) else { throw error }
             }
         }
-        return try await generatePollinationsImage(prompt: prompt, ignoredReferences: !references.isEmpty)
+        if preferGemini, !geminiKey.trimmed.isEmpty {
+            do {
+                var res = try await generateGeminiImage(prompt: prompt, references: references, apiKey: geminiKey, model: model)
+                res.modelUsed = model
+                return res
+            } catch let error as AIError {
+                guard Self.shouldFallBackToPollinations(error) else { throw error }
+            }
+        }
+        var poly = try await generatePollinationsImage(prompt: prompt, ignoredReferences: !references.isEmpty)
+        poly.modelUsed = "Pollinations Flux"
+        return poly
     }
 
-    /// NVIDIA NIM GenAI: `black-forest-labs/flux.1-schnell`
+    /// NVIDIA NIM GenAI: intenta `black-forest-labs/flux.1-schnell`, luego `flux.1-dev` y `stabilityai/stable-diffusion-3-medium`.
     func generateNvidiaFluxImage(prompt: String, apiKey: String) async throws -> GeneratedImageResult {
         let key = apiKey.trimmed
         guard !key.isEmpty else { throw AIError.missingKey(.nvidia) }
 
-        guard let url = URL(string: "https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux.1-schnell") else {
-            throw AIError.invalidURL
-        }
-
-        let body: [String: Any] = [
-            "prompt": String(prompt.trimmed.prefix(1_000)),
-            "width": 1024,
-            "height": 1024,
-            "seed": 0,
-            "steps": 4
+        let candidates: [(slug: String, steps: Int)] = [
+            ("black-forest-labs/flux.1-schnell", 4),
+            ("black-forest-labs/flux.1-dev", 28),
+            ("stabilityai/stable-diffusion-3-medium", 28)
         ]
 
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.timeoutInterval = 120
-        req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        var lastError: Error = AIError.noImage
+        for candidate in candidates {
+            guard let url = URL(string: "https://ai.api.nvidia.com/v1/genai/\(candidate.slug)") else { continue }
+            let body: [String: Any] = [
+                "prompt": String(prompt.trimmed.prefix(1_000)),
+                "width": 1024,
+                "height": 1024,
+                "seed": 0,
+                "steps": candidate.steps
+            ]
 
-        let data = try await perform(req, provider: .nvidia, model: AIProvider.nvidiaImageModel)
-        guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
-            throw AIError.noImage
-        }
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            req.timeoutInterval = 120
+            req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            req.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        var b64: String?
-        if let image = json["image"] as? String {
-            b64 = image
-        } else if let artifacts = json["artifacts"] as? [[String: Any]],
-                  let first = artifacts.first?["base64"] as? String {
-            b64 = first
-        } else if let dataArr = json["data"] as? [[String: Any]],
-                  let first = dataArr.first?["b64_json"] as? String {
-            b64 = first
+            do {
+                let data = try await perform(req, provider: .nvidia, model: candidate.slug)
+                guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+                    continue
+                }
+                var b64: String?
+                if let image = json["image"] as? String {
+                    b64 = image
+                } else if let artifacts = json["artifacts"] as? [[String: Any]],
+                          let first = artifacts.first?["base64"] as? String {
+                    b64 = first
+                } else if let dataArr = json["data"] as? [[String: Any]],
+                          let first = dataArr.first?["b64_json"] as? String {
+                    b64 = first
+                }
+                if let encoded = b64, let raw = Data(base64Encoded: encoded) {
+                    return GeneratedImageResult(images: [raw], text: "", modelUsed: candidate.slug)
+                }
+            } catch {
+                lastError = error
+                continue
+            }
         }
-
-        guard let encoded = b64, let raw = Data(base64Encoded: encoded) else {
-            throw AIError.noImage
-        }
-        return GeneratedImageResult(images: [raw], text: "")
+        throw lastError
     }
 
     /// Errores de Gemini tras los cuales tiene sentido probar con Pollinations. Los bloqueos de seguridad

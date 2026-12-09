@@ -378,6 +378,9 @@ final class ChatViewModel: ObservableObject {
            let index = messages.lastIndex(where: { $0.id == replyID }) {
             messages[index].generatedImages = result.images.map { GeneratedImage(data: $0) }
             messages[index].text = result.text
+            if let used = result.modelUsed, !used.isEmpty {
+                messages[index].respondedModel = used
+            }
             messages[index].steps = [AgentStep(kind: .image, title: "Imagen generada", isDone: true)]
             scrollTick &+= 1
             UINotificationFeedbackGenerator().notificationOccurred(.success)
