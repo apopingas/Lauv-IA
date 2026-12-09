@@ -131,7 +131,7 @@ struct AIService: Sendable {
         credentials: ToolCredentials = .empty,
         onThinking: (@Sendable (String) -> Void)? = nil,
         onSources: (@Sendable ([WebSource]) -> Void)? = nil,
-        onStep: (@Sendable (AgentStep.Kind, String) -> Void)? = nil
+        onStep: (@Sendable (AgentStep.Kind, String, Bool) -> Void)? = nil
     ) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
@@ -597,10 +597,11 @@ struct AIService: Sendable {
         onText: @escaping (String) -> Void,
         onThinking: (@Sendable (String) -> Void)?,
         onSources: (@Sendable ([WebSource]) -> Void)?,
-        onStep: (@Sendable (AgentStep.Kind, String) -> Void)?
+        onStep: (@Sendable (AgentStep.Kind, String, Bool) -> Void)?
     ) async throws {
         let maxRounds = 8
         let system = config.systemPrompt.trimmed
+        var emittedAnyText = false
 
         switch config.provider {
         case .groq, .nvidia:
@@ -632,12 +633,22 @@ struct AIService: Sendable {
                     stream: true
                 )
 
+                var roundText = ""
+                var needsSeparator = emittedAnyText
                 let toolCalls = try await self.consume(
                     request,
                     format: .openAI,
                     config: config,
                     allowEmptyText: true,
-                    onText: onText,
+                    onText: { chunk in
+                        if needsSeparator {
+                            needsSeparator = false
+                            onText("\n\n")
+                        }
+                        emittedAnyText = true
+                        roundText += chunk
+                        onText(chunk)
+                    },
                     onThinking: onThinking,
                     onSources: onSources
                 )
@@ -653,12 +664,14 @@ struct AIService: Sendable {
                         ]
                     ]
                 }
-                messages.append(["role": "assistant", "content": "", "tool_calls": serializedCalls])
+                messages.append(["role": "assistant", "content": roundText, "tool_calls": serializedCalls])
 
                 for call in toolCalls {
                     try Task.checkCancellation()
+                    let preview = AgentToolExecutor.preview(for: call)
+                    onStep?(preview.kind, preview.title, false)
                     let result = await AgentToolExecutor.execute(call, credentials: credentials)
-                    onStep?(result.stepKind, result.stepTitle)
+                    onStep?(result.stepKind, result.stepTitle, true)
                     messages.append([
                         "role": "tool",
                         "tool_call_id": call.id,
@@ -714,28 +727,44 @@ struct AIService: Sendable {
                     stream: true
                 )
 
+                var roundText = ""
+                var needsSeparator = emittedAnyText
                 let toolCalls = try await self.consume(
                     request,
                     format: .gemini,
                     config: config,
                     allowEmptyText: true,
-                    onText: onText,
+                    onText: { chunk in
+                        if needsSeparator {
+                            needsSeparator = false
+                            onText("\n\n")
+                        }
+                        emittedAnyText = true
+                        roundText += chunk
+                        onText(chunk)
+                    },
                     onThinking: onThinking,
                     onSources: onSources
                 )
                 guard !toolCalls.isEmpty else { return }
 
-                let modelParts: [[String: Any]] = toolCalls.map { call in
+                var modelParts: [[String: Any]] = []
+                if !roundText.trimmed.isEmpty {
+                    modelParts.append(["text": roundText])
+                }
+                modelParts.append(contentsOf: toolCalls.map { call in
                     let argsObj = (try? JSONSerialization.jsonObject(with: Data(call.argumentsJSON.utf8))) as? [String: Any] ?? [:]
                     return ["functionCall": ["name": call.name, "args": argsObj]]
-                }
+                })
                 contents.append(["role": "model", "parts": modelParts])
 
                 var responseParts: [[String: Any]] = []
                 for call in toolCalls {
                     try Task.checkCancellation()
+                    let preview = AgentToolExecutor.preview(for: call)
+                    onStep?(preview.kind, preview.title, false)
                     let result = await AgentToolExecutor.execute(call, credentials: credentials)
-                    onStep?(result.stepKind, result.stepTitle)
+                    onStep?(result.stepKind, result.stepTitle, true)
                     responseParts.append([
                         "functionResponse": [
                             "name": call.name,

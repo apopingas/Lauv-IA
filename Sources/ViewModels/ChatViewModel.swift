@@ -446,10 +446,10 @@ final class ChatViewModel: ObservableObject {
                             self.appendSources(incoming, to: replyID)
                         }
                     },
-                    onStep: { [weak self] kind, title in
+                    onStep: { [weak self] kind, title, isDone in
                         Task { @MainActor in
                             guard let self, self.runID == myRun else { return }
-                            self.appendCompletedToolStep(kind, title: title, on: replyID)
+                            self.updateToolStep(kind, title: title, isDone: isDone, on: replyID)
                         }
                     }
                 )
@@ -514,9 +514,16 @@ final class ChatViewModel: ObservableObject {
         upsertStep(kind, title: title, isDone: true, on: id)
     }
 
-    private func appendCompletedToolStep(_ kind: AgentStep.Kind, title: String, on id: UUID) {
+    private func updateToolStep(_ kind: AgentStep.Kind, title: String, isDone: Bool, on id: UUID) {
         guard let index = messages.lastIndex(where: { $0.id == id }) else { return }
-        messages[index].steps.append(AgentStep(kind: kind, title: title, isDone: true))
+        // Quita cualquier estado transitorio de escritura/conexión mientras ejecuta una herramienta.
+        messages[index].steps.removeAll { !$0.isDone && ($0.kind == .writing || $0.kind == .thinking) }
+        if isDone, let activeIndex = messages[index].steps.lastIndex(where: { !$0.isDone && $0.kind == kind }) {
+            messages[index].steps[activeIndex].title = title
+            messages[index].steps[activeIndex].isDone = true
+        } else {
+            messages[index].steps.append(AgentStep(kind: kind, title: title, isDone: isDone))
+        }
     }
 
     private func finalizeSteps(on id: UUID) {

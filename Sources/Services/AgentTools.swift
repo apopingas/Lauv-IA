@@ -188,6 +188,43 @@ enum AgentToolRegistry {
 // MARK: - Ejecutor de herramientas
 
 enum AgentToolExecutor {
+    static func preview(for call: ToolCallRequest) -> (kind: AgentStep.Kind, title: String) {
+        let args = (try? JSONSerialization.jsonObject(with: Data(call.argumentsJSON.utf8))) as? [String: Any] ?? [:]
+        switch call.name {
+        case "github_list_repos":
+            return (.github, "Buscando repositorios en GitHub…")
+        case "github_list_files":
+            let repo = args["repo"] as? String ?? "repositorio"
+            return (.github, "Explorando \(repo) en GitHub…")
+        case "github_read_file":
+            let path = args["path"] as? String ?? "archivo"
+            let file = (path as NSString).lastPathComponent
+            return (.github, "Leyendo \(file)…")
+        case "github_write_file":
+            let path = args["path"] as? String ?? "archivo"
+            let file = (path as NSString).lastPathComponent
+            return (.github, "Actualizando \(file)…")
+        case "drive_list_files":
+            return (.drive, "Revisando Google Drive…")
+        case "drive_create_folder":
+            let name = args["name"] as? String ?? "carpeta"
+            return (.drive, "Creando carpeta «\(name)»…")
+        case "drive_move_file":
+            return (.drive, "Moviendo archivo en Drive…")
+        case "drive_rename_file":
+            let name = args["new_name"] as? String ?? "archivo"
+            return (.drive, "Renombrando a «\(name)»…")
+        case "drive_read_file":
+            return (.drive, "Leyendo archivo de Drive…")
+        case "drive_write_file":
+            let name = args["name"] as? String ?? "archivo"
+            let isUpdate = (args["file_id"] as? String)?.trimmed.isEmpty == false
+            return (.drive, isUpdate ? "Actualizando archivo en Drive…" : "Creando «\(name)» en Drive…")
+        default:
+            return (.thinking, "Ejecutando \(call.name)…")
+        }
+    }
+
     static func execute(_ call: ToolCallRequest, credentials: ToolCredentials) async -> ToolExecutionResult {
         let args = (try? JSONSerialization.jsonObject(with: Data(call.argumentsJSON.utf8))) as? [String: Any] ?? [:]
 
