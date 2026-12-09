@@ -453,6 +453,7 @@ final class ChatViewModel: ObservableObject {
                 var receivedFirstChunk = false
 
                 if settings.agentModeEnabled && settings.canUseRemoteRunner && links.isEmpty {
+                    guard let self else { return }
                     let runnerURL = settings.runnerURL
                     let runnerToken = settings.runnerToken
                     self.activeRunnerURL = runnerURL

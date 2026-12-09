@@ -11,7 +11,7 @@ struct IntegrationsSettingsView: View {
     @ObservedObject private var github = GitHubAuthService.shared
     @ObservedObject private var drive = GoogleDriveAuthService.shared
 
-    @State private var safariURL: URL?
+    @State private var safariItem: IdentifiableURL?
     @State private var copiedCode = false
 
     var body: some View {
@@ -36,8 +36,8 @@ struct IntegrationsSettingsView: View {
                     Button("Listo") { dismiss() }
                 }
             }
-            .sheet(item: $safariURL) { url in
-                SafariAuthView(url: url)
+            .sheet(item: $safariItem) { item in
+                SafariAuthView(url: item.url)
                     .ignoresSafeArea()
             }
         }
@@ -100,7 +100,7 @@ struct IntegrationsSettingsView: View {
 
                     HStack(spacing: 10) {
                         Button {
-                            safariURL = verifyURL
+                            safariItem = IdentifiableURL(url: verifyURL)
                         } label: {
                             Label("Abrir GitHub", systemImage: "safari")
                                 .font(.subheadline.weight(.semibold))
@@ -141,7 +141,7 @@ struct IntegrationsSettingsView: View {
                     Task {
                         await github.startDeviceFlow()
                         if case .awaitingUserCode(_, let url) = github.state {
-                            safariURL = url
+                            safariItem = IdentifiableURL(url: url)
                         }
                     }
                 } label: {
@@ -252,8 +252,9 @@ struct IntegrationsSettingsView: View {
     }
 }
 
-private extension URL: @retroactive Identifiable {
-    public var id: String { absoluteString }
+private struct IdentifiableURL: Identifiable {
+    let id = UUID()
+    let url: URL
 }
 
 private struct SafariAuthView: UIViewControllerRepresentable {
