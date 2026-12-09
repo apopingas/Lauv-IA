@@ -529,7 +529,13 @@ struct ContentView: View {
                     attachmentStrip
                 }
 
-                TextField(chat.imageMode ? "Describe la imagen que quieres crear…" : "Escribe un mensaje…", text: $chat.input, axis: .vertical)
+                TextField(
+                    chat.isLoading && chat.activeRunnerSessionId != nil
+                        ? "Agregar mensaje a la cola…"
+                        : (chat.imageMode ? "Describe la imagen que quieres crear…" : "Escribe un mensaje…"),
+                    text: $chat.input,
+                    axis: .vertical
+                )
                     .focused($inputFocused)
                     .lineLimit(1...5)
                     .padding(.horizontal, 8)
@@ -541,12 +547,47 @@ struct ContentView: View {
                     fileButton
                     modelMenu
 
+                    if settings.canUseRemoteRunner {
+                        Button {
+                            settings.agentModeEnabled.toggle()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "cpu")
+                                    .font(.system(size: 11, weight: .semibold))
+                                Text("Agente")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .foregroundStyle(settings.agentModeEnabled ? settings.provider.buttonForeground : .secondary)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 6)
+                            .background(
+                                settings.agentModeEnabled ? settings.provider.accentColor : Color.primary.opacity(0.08),
+                                in: Capsule()
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Activar modo Agente Remoto")
+                    }
+
                     Spacer(minLength: 0)
 
                     // Micrófono contextual: solo con el campo de texto enfocado (o mientras se dicta).
                     if inputFocused || dictation.isRecording {
                         micButton
                             .transition(.scale.combined(with: .opacity))
+                    }
+
+                    if chat.isLoading && chat.activeRunnerSessionId != nil && !chat.input.trimmed.isEmpty {
+                        Button {
+                            chat.queueMessageWhileRunning(using: settings)
+                        } label: {
+                            Image(systemName: "text.badge.plus")
+                                .font(.system(size: 15, weight: .bold))
+                                .foregroundStyle(settings.provider.buttonForeground)
+                                .frame(width: 38, height: 38)
+                                .background(settings.provider.accentColor, in: Circle())
+                        }
+                        .accessibilityLabel("Enviar a la cola del agente")
                     }
 
                     // Campo vacío y sin envío en curso → voz en vivo; con texto → enviar.

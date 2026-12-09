@@ -216,9 +216,34 @@ enum AgentToolRegistry {
                 "path": ["type": "string", "description": "Ruta del archivo a crear o actualizar en el repo."],
                 "content": ["type": "string", "description": "Contenido completo nuevo del archivo (si no se usa workspace_path)."],
                 "workspace_path": ["type": "string", "description": "Ruta relativa en el workspace local cuyo archivo se subirá al repo."],
+                "branch": ["type": "string", "description": "Rama destino (opcional; por defecto la rama principal)."],
                 "message": ["type": "string", "description": "Mensaje corto de commit."]
             ],
             required: ["owner", "repo", "path", "message"]
+        ),
+        Spec(
+            name: "github_create_branch",
+            description: "Crea una rama nueva en un repositorio de GitHub a partir de una rama base (por defecto 'main').",
+            properties: [
+                "owner": ["type": "string", "description": "Dueño del repositorio."],
+                "repo": ["type": "string", "description": "Nombre del repositorio."],
+                "branch": ["type": "string", "description": "Nombre de la nueva rama."],
+                "from_branch": ["type": "string", "description": "Rama base (opcional, por defecto 'main')."]
+            ],
+            required: ["owner", "repo", "branch"]
+        ),
+        Spec(
+            name: "github_create_pull_request",
+            description: "Abre un Pull Request en un repositorio de GitHub.",
+            properties: [
+                "owner": ["type": "string", "description": "Dueño del repositorio."],
+                "repo": ["type": "string", "description": "Nombre del repositorio."],
+                "title": ["type": "string", "description": "Título del Pull Request."],
+                "head": ["type": "string", "description": "Rama con los cambios."],
+                "base": ["type": "string", "description": "Rama destino (opcional, por defecto 'main')."],
+                "body": ["type": "string", "description": "Descripción del Pull Request (opcional)."]
+            ],
+            required: ["owner", "repo", "title", "head"]
         )
     ]
 
@@ -320,6 +345,12 @@ enum AgentToolExecutor {
             let path = args["path"] as? String ?? "archivo"
             let file = (path as NSString).lastPathComponent
             return (.github, "Actualizando \(file)…")
+        case "github_create_branch":
+            let branch = args["branch"] as? String ?? "rama"
+            return (.github, "Creando rama «\(branch)»…")
+        case "github_create_pull_request":
+            let title = args["title"] as? String ?? "PR"
+            return (.github, "Abriendo PR «\(title)»…")
         case "drive_list_files":
             return (.drive, "Revisando Google Drive…")
         case "drive_create_folder":
@@ -517,6 +548,7 @@ enum AgentToolExecutor {
                 let owner = args["owner"] as? String ?? ""
                 let repo = args["repo"] as? String ?? ""
                 let path = args["path"] as? String ?? ""
+                let branch = args["branch"] as? String
                 let message = args["message"] as? String ?? "Update \(path)"
                 let wsPath = (args["workspace_path"] as? String)?.trimmed ?? ""
                 let out: String
@@ -528,6 +560,7 @@ enum AgentToolExecutor {
                         repo: repo,
                         path: path,
                         data: data,
+                        branch: branch,
                         message: message
                     )
                 } else {
@@ -538,11 +571,44 @@ enum AgentToolExecutor {
                         repo: repo,
                         path: path,
                         content: content,
+                        branch: branch,
                         message: message
                     )
                 }
                 let file = (path as NSString).lastPathComponent
                 return ToolExecutionResult(output: out, stepKind: .github, stepTitle: "Subió \(file) a GitHub")
+
+            case "github_create_branch":
+                let owner = args["owner"] as? String ?? ""
+                let repo = args["repo"] as? String ?? ""
+                let branch = args["branch"] as? String ?? ""
+                let fromBranch = args["from_branch"] as? String ?? "main"
+                let out = try await GitHubClient.createBranch(
+                    token: credentials.githubToken,
+                    owner: owner,
+                    repo: repo,
+                    branch: branch,
+                    fromBranch: fromBranch
+                )
+                return ToolExecutionResult(output: out, stepKind: .github, stepTitle: "Creó rama «\(branch)»")
+
+            case "github_create_pull_request":
+                let owner = args["owner"] as? String ?? ""
+                let repo = args["repo"] as? String ?? ""
+                let title = args["title"] as? String ?? ""
+                let head = args["head"] as? String ?? ""
+                let base = args["base"] as? String ?? "main"
+                let body = args["body"] as? String ?? ""
+                let out = try await GitHubClient.createPullRequest(
+                    token: credentials.githubToken,
+                    owner: owner,
+                    repo: repo,
+                    title: title,
+                    head: head,
+                    base: base,
+                    body: body
+                )
+                return ToolExecutionResult(output: out, stepKind: .github, stepTitle: "Abrió PR «\(title)»")
 
             case "drive_list_files":
                 let query = args["query"] as? String
@@ -693,18 +759,20 @@ private enum GitHubClient {
         return String(text.prefix(40_000))
     }
 
-    static func writeFile(token: String, owner: String, repo: String, path: String, content: String, message: String) async throws -> String {
-        try await writeData(token: token, owner: owner, repo: repo, path: path, data: Data(content.utf8), message: message)
+    static func writeFile(token: String, owner: String, repo: String, path: String, content: String, branch: String? = nil, message: String) async throws -> String {
+        try await writeData(token: token, owner: owner, repo: repo, path: path, data: Data(content.utf8), branch: branch, message: message)
     }
 
-    static func writeData(token: String, owner: String, repo: String, path: String, data: Data, message: String) async throws -> String {
+    static func writeData(token: String, owner: String, repo: String, path: String, data: Data, branch: String? = nil, message: String) async throws -> String {
         let cleanPath = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let encodedPath = cleanPath.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? cleanPath
+        let cleanBranch = branch?.trimmed ?? ""
+        let refQuery = cleanBranch.isEmpty ? "" : "?ref=\(cleanBranch.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? cleanBranch)"
         let urlString = "https://api.github.com/repos/\(owner)/\(repo)/contents/\(encodedPath)"
 
         // Obtener SHA actual si el archivo ya existe (GitHub lo exige para actualizar).
         var existingSHA: String?
-        if let existingData = try? await request(url: urlString, token: token),
+        if let existingData = try? await request(url: urlString + refQuery, token: token),
            let existingJSON = (try? JSONSerialization.jsonObject(with: existingData)) as? [String: Any] {
             existingSHA = existingJSON["sha"] as? String
         }
@@ -714,9 +782,59 @@ private enum GitHubClient {
             "content": data.base64EncodedString()
         ]
         if let existingSHA { body["sha"] = existingSHA }
+        if !cleanBranch.isEmpty { body["branch"] = cleanBranch }
 
         _ = try await request(url: urlString, method: "PUT", body: body, token: token)
-        return jsonString(["ok": true, "path": cleanPath, "commit_message": message])
+        return jsonString(["ok": true, "path": cleanPath, "branch": cleanBranch.isEmpty ? "default" : cleanBranch, "commit_message": message])
+    }
+
+    static func createBranch(token: String, owner: String, repo: String, branch: String, fromBranch: String) async throws -> String {
+        let cleanFrom = fromBranch.trimmed.isEmpty ? "main" : fromBranch.trimmed
+        let refData = try await request(
+            url: "https://api.github.com/repos/\(owner)/\(repo)/git/ref/heads/\(cleanFrom)",
+            token: token
+        )
+        guard let refJSON = (try? JSONSerialization.jsonObject(with: refData)) as? [String: Any],
+              let obj = refJSON["object"] as? [String: Any],
+              let sha = obj["sha"] as? String
+        else {
+            throw ToolError.message("No se pudo obtener el SHA de la rama \(cleanFrom).")
+        }
+
+        let body: [String: Any] = [
+            "ref": "refs/heads/\(branch.trimmed)",
+            "sha": sha
+        ]
+        _ = try await request(
+            url: "https://api.github.com/repos/\(owner)/\(repo)/git/refs",
+            method: "POST",
+            body: body,
+            token: token
+        )
+        return jsonString(["ok": true, "branch": branch.trimmed, "from": cleanFrom, "sha": sha])
+    }
+
+    static func createPullRequest(token: String, owner: String, repo: String, title: String, head: String, base: String, body: String) async throws -> String {
+        let cleanBase = base.trimmed.isEmpty ? "main" : base.trimmed
+        let payload: [String: Any] = [
+            "title": title,
+            "head": head,
+            "base": cleanBase,
+            "body": body
+        ]
+        let data = try await request(
+            url: "https://api.github.com/repos/\(owner)/\(repo)/pulls",
+            method: "POST",
+            body: payload,
+            token: token
+        )
+        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        return jsonString([
+            "ok": true,
+            "number": json?["number"] as? Int ?? 0,
+            "url": json?["html_url"] as? String ?? "",
+            "title": title
+        ])
     }
 
     private static func request(url: String, method: String = "GET", body: [String: Any]? = nil, token: String) async throws -> Data {

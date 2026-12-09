@@ -11,6 +11,7 @@ struct SettingsView: View {
     @State private var loadingProvider: AIProvider?
     @State private var showWizard = false
     @State private var showSkills = false
+    @State private var showIntegrations = false
     @State private var backupShareFile: ShareFile?
     @State private var showBackupImporter = false
     @State private var backupStatus: String?
@@ -63,21 +64,43 @@ struct SettingsView: View {
                         providerCard(.nvidia)
 
                         GlassCard(title: "Conexiones del Agente (GitHub y Drive)", icon: "link.badge.plus") {
-                            SecureField("Token de GitHub (ghp_… o github_pat_…)", text: $settings.githubToken)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                                .glassField()
-                            Text("Permite a Lauv leer y editar archivos en tus repositorios. Créalo en github.com/settings/tokens (con permiso repo).")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                            Button {
+                                showIntegrations = true
+                            } label: {
+                                Label("Conectar cuentas con OAuth (sin backend)", systemImage: "person.badge.key.fill")
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 11)
+                                    .glass(in: Capsule(), material: .regularMaterial, tint: settings.provider == .groq ? nil : settings.provider.accentColor)
+                            }
+                            .buttonStyle(.plain)
 
                             Divider().opacity(0.3)
 
-                            SecureField("Access Token de Google Drive", text: $settings.driveToken)
+                            SecureField("Token manual de GitHub (ghp_…)", text: $settings.githubToken)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                                 .glassField()
-                            Text("Permite organizar carpetas, mover, leer y crear documentos en tu Drive. Consíguelo en developers.google.com/oauthplayground (scope: drive).")
+
+                            SecureField("Access Token manual de Google Drive", text: $settings.driveToken)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .glassField()
+                        }
+
+                        GlassCard(title: "Runner Remoto (Modo Agente)", icon: "terminal.fill") {
+                            Toggle("Activar Runner Remoto", isOn: $settings.runnerEnabled)
+                            TextField("URL del Runner (ej. https://runner.tudominio.com)", text: $settings.runnerURL)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .keyboardType(.URL)
+                                .glassField()
+                            SecureField("Runner Token (Bearer)", text: $settings.runnerToken)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .glassField()
+                            Text("Opcional: conecta tu servidor Docker `agent-runner` para ejecutar terminal bash, clonar repos, instalar paquetes y correr pruebas en vivo.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -191,6 +214,10 @@ struct SettingsView: View {
             }
             .sheet(isPresented: $showSkills) {
                 SkillsView()
+            }
+            .sheet(isPresented: $showIntegrations) {
+                IntegrationsSettingsView()
+                    .environmentObject(settings)
             }
             .sheet(item: $backupShareFile) { file in
                 ShareSheet(url: file.url)

@@ -404,7 +404,7 @@ struct AgentActivityView: View {
                             .fontWeight(.medium)
                             .foregroundStyle(.primary.opacity(0.88))
                             .lineLimit(1)
-                        if hasThinking || completedSteps.count > 1 {
+                        if hasThinking || completedSteps.count > 1 || completedSteps.contains(where: { $0.detail != nil || $0.command != nil }) {
                             Image(systemName: expanded ? "chevron.down" : "chevron.right")
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(.secondary)
@@ -424,9 +424,10 @@ struct AgentActivityView: View {
                         .scaleEffect(pulse ? 1.25 : 0.75)
                         .opacity(pulse ? 1 : 0.45)
                         .animation(.easeInOut(duration: 0.75).repeatForever(autoreverses: true), value: pulse)
-                    Text(active.title)
+                    Text(active.command.map { "\(active.title): \($0)" } ?? active.title)
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(.primary.opacity(0.85))
+                        .lineLimit(1)
                 }
                 .onAppear { pulse = true }
             }
@@ -434,17 +435,37 @@ struct AgentActivityView: View {
             // Vista previa en vivo del razonamiento (mientras razona) o contenido expandido completo
             if (isStreaming && activeStep?.kind == .thinking && hasThinking) || expanded {
                 VStack(alignment: .leading, spacing: 8) {
-                    if expanded && completedSteps.count > 1 {
-                        VStack(alignment: .leading, spacing: 4) {
+                    if expanded && !completedSteps.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
                             ForEach(completedSteps) { step in
-                                HStack(spacing: 6) {
-                                    Image(systemName: icon(for: step.kind))
-                                        .font(.caption2)
-                                        .foregroundStyle(accent)
-                                        .frame(width: 14)
-                                    Text(step.title)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: icon(for: step.kind))
+                                            .font(.caption2)
+                                            .foregroundStyle(accent)
+                                            .frame(width: 14)
+                                        Text(step.title)
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(.secondary)
+                                        if let exitCode = step.exitCode {
+                                            Text("exit \(exitCode)")
+                                                .font(.caption2.monospaced())
+                                                .foregroundStyle(exitCode == 0 ? .green : .red)
+                                        }
+                                    }
+                                    if let cmd = step.command, !cmd.trimmed.isEmpty {
+                                        Text("$ \(cmd)")
+                                            .font(.caption2.monospaced())
+                                            .foregroundStyle(.primary.opacity(0.8))
+                                            .padding(.leading, 20)
+                                    }
+                                    if let detail = step.detail, !detail.trimmed.isEmpty {
+                                        Text(detail)
+                                            .font(.caption2.monospaced())
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(6)
+                                            .padding(.leading, 20)
+                                    }
                                 }
                             }
                         }
@@ -484,6 +505,7 @@ struct AgentActivityView: View {
         case .skill: return "sparkles"
         case .workspace: return "archivebox"
         case .artifact: return "sparkles.rectangle.stack"
+        case .command: return "terminal"
         }
     }
 }

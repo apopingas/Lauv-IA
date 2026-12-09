@@ -19,6 +19,7 @@ final class ChatViewModel: ObservableObject {
     /// Sube con cada fragmento recibido para que la vista haga scroll al final.
     @Published private(set) var scrollTick = 0
     @Published private(set) var currentID: UUID?
+    @Published private(set) var activeRunnerSessionId: String?
 
     static let maxAttachments = 4
     static let maxFiles = 4
@@ -29,6 +30,8 @@ final class ChatViewModel: ObservableObject {
     private var runID = UUID()
     private var deletedIDs = Set<UUID>()
     private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
+    private var activeRunnerURL = ""
+    private var activeRunnerToken = ""
 
     // MARK: Conexión con SwiftData
 
@@ -160,6 +163,19 @@ final class ChatViewModel: ObservableObject {
         Haptics.sendMessage()
         messages.append(draft)
         requestReply(settings: settings)
+    }
+
+    func queueMessageWhileRunning(using settings: SettingsStore) {
+        let text = input.trimmed
+        guard !text.isEmpty, isLoading, let sessionId = activeRunnerSessionId else { return }
+        input = ""
+        Haptics.sendMessage()
+        messages.append(ChatMessage(role: .user, text: "⏳ En cola: \(text)"))
+        let url = settings.runnerURL
+        let token = settings.runnerToken
+        Task {
+            try? await RunnerClient.shared.queueMessage(runnerURL: url, runnerToken: token, sessionId: sessionId, text: text)
+        }
     }
 
     func retry(using settings: SettingsStore) {
@@ -353,6 +369,12 @@ final class ChatViewModel: ObservableObject {
     }
 
     func cancel() {
+        if let sid = activeRunnerSessionId {
+            let url = activeRunnerURL
+            let token = activeRunnerToken
+            activeRunnerSessionId = nil
+            Task { await RunnerClient.shared.stopSession(runnerURL: url, runnerToken: token, sessionId: sid) }
+        }
         task?.cancel()
         task = nil
         runID = UUID()
@@ -429,47 +451,111 @@ final class ChatViewModel: ObservableObject {
 
                 let credentials = settings.toolCredentials
                 var receivedFirstChunk = false
-                let stream = AIService.shared.stream(
-                    history: history,
-                    config: config,
-                    context: context,
-                    credentials: credentials,
-                    onThinking: { [weak self] thought in
-                        Task { @MainActor in
-                            guard let self, self.runID == myRun else { return }
-                            self.appendThinking(thought, startedAt: startedAt, to: replyID)
-                        }
-                    },
-                    onSources: { [weak self] incoming in
-                        Task { @MainActor in
-                            guard let self, self.runID == myRun else { return }
-                            self.appendSources(incoming, to: replyID)
-                        }
-                    },
-                    onStep: { [weak self] kind, title, isDone in
-                        Task { @MainActor in
-                            guard let self, self.runID == myRun else { return }
-                            self.updateToolStep(kind, title: title, isDone: isDone, on: replyID)
-                        }
-                    },
-                    onArtifact: { [weak self] artifact in
-                        Task { @MainActor in
-                            guard let self, self.runID == myRun else { return }
+
+                if settings.agentModeEnabled && settings.canUseRemoteRunner && links.isEmpty {
+                    let runnerURL = settings.runnerURL
+                    let runnerToken = settings.runnerToken
+                    self.activeRunnerURL = runnerURL
+                    self.activeRunnerToken = runnerToken
+
+                    let session = try await RunnerClient.shared.startSession(
+                        runnerURL: runnerURL,
+                        runnerToken: runnerToken,
+                        prompt: lastUser?.text ?? "",
+                        systemPrompt: config.systemPrompt,
+                        provider: config.provider,
+                        apiKey: config.apiKey,
+                        model: config.model,
+                        credentials: credentials
+                    )
+                    guard self.runID == myRun else { return }
+                    self.activeRunnerSessionId = session.sessionId
+                    self.completeStep(.thinking, title: "Conectado al Runner (\(session.sessionId))", on: replyID)
+
+                    for try await event in RunnerClient.shared.streamEvents(
+                        runnerURL: runnerURL,
+                        runnerToken: runnerToken,
+                        sessionId: session.sessionId
+                    ) {
+                        guard self.runID == myRun else { break }
+                        switch event {
+                        case .stepStart(_, let kind, let title, let command):
                             if let idx = self.messages.lastIndex(where: { $0.id == replyID }) {
-                                self.messages[idx].artifacts.append(artifact)
+                                self.messages[idx].steps.append(AgentStep(kind: kind, title: title, command: command, isDone: false))
+                            }
+                        case .stepDone(_, let kind, let title, let command, let exitCode, let detail):
+                            if let idx = self.messages.lastIndex(where: { $0.id == replyID }) {
+                                if let activeIdx = self.messages[idx].steps.lastIndex(where: { !$0.isDone && $0.kind == kind }) {
+                                    self.messages[idx].steps[activeIdx].title = title
+                                    self.messages[idx].steps[activeIdx].command = command
+                                    self.messages[idx].steps[activeIdx].exitCode = exitCode
+                                    self.messages[idx].steps[activeIdx].detail = detail
+                                    self.messages[idx].steps[activeIdx].isDone = true
+                                } else {
+                                    self.messages[idx].steps.append(AgentStep(kind: kind, title: title, detail: detail, command: command, exitCode: exitCode, isDone: true))
+                                }
+                            }
+                        case .thinking(let thought):
+                            self.appendThinking(thought, startedAt: startedAt, to: replyID)
+                        case .text(let chunk):
+                            if !receivedFirstChunk {
+                                receivedFirstChunk = true
+                                Haptics.firstChunk()
+                                self.markThinkingDone(startedAt: startedAt, on: replyID)
+                            }
+                            self.append(chunk + "\n\n", to: replyID)
+                        case .queuedApplied(let q):
+                            self.upsertStep(.thinking, title: "Aplicando cola: \(q)", isDone: true, on: replyID)
+                        case .done:
+                            break
+                        case .error(let msg):
+                            throw NSError(domain: "Runner", code: 1, userInfo: [NSLocalizedDescriptionKey: msg])
+                        }
+                    }
+                    self.activeRunnerSessionId = nil
+                } else {
+                    let stream = AIService.shared.stream(
+                        history: history,
+                        config: config,
+                        context: context,
+                        credentials: credentials,
+                        onThinking: { [weak self] thought in
+                            Task { @MainActor in
+                                guard let self, self.runID == myRun else { return }
+                                self.appendThinking(thought, startedAt: startedAt, to: replyID)
+                            }
+                        },
+                        onSources: { [weak self] incoming in
+                            Task { @MainActor in
+                                guard let self, self.runID == myRun else { return }
+                                self.appendSources(incoming, to: replyID)
+                            }
+                        },
+                        onStep: { [weak self] kind, title, isDone in
+                            Task { @MainActor in
+                                guard let self, self.runID == myRun else { return }
+                                self.updateToolStep(kind, title: title, isDone: isDone, on: replyID)
+                            }
+                        },
+                        onArtifact: { [weak self] artifact in
+                            Task { @MainActor in
+                                guard let self, self.runID == myRun else { return }
+                                if let idx = self.messages.lastIndex(where: { $0.id == replyID }) {
+                                    self.messages[idx].artifacts.append(artifact)
+                                }
                             }
                         }
+                    )
+                    for try await delta in stream {
+                        guard let self, self.runID == myRun else { return }
+                        if !receivedFirstChunk {
+                            receivedFirstChunk = true
+                            Haptics.firstChunk()
+                            self.markThinkingDone(startedAt: startedAt, on: replyID)
+                            self.upsertStep(.writing, title: "Escribiendo respuesta…", isDone: false, on: replyID)
+                        }
+                        self.append(delta, to: replyID)
                     }
-                )
-                for try await delta in stream {
-                    guard let self, self.runID == myRun else { return }
-                    if !receivedFirstChunk {
-                        receivedFirstChunk = true
-                        Haptics.firstChunk()
-                        self.markThinkingDone(startedAt: startedAt, on: replyID)
-                        self.upsertStep(.writing, title: "Escribiendo respuesta…", isDone: false, on: replyID)
-                    }
-                    self.append(delta, to: replyID)
                 }
                 guard let self, self.runID == myRun else { return }
                 self.finish(replyID: replyID, error: nil, config: config)

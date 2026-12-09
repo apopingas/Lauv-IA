@@ -131,12 +131,15 @@ struct AgentStep: Identifiable, Equatable, Sendable, Codable {
         case skill
         case workspace
         case artifact
+        case command
     }
 
     var id = UUID()
     var kind: Kind
     var title: String
     var detail: String? = nil
+    var command: String? = nil
+    var exitCode: Int? = nil
     var isDone: Bool = false
 }
 
@@ -388,6 +391,18 @@ final class SettingsStore: ObservableObject {
     @Published var imageModel: String {
         didSet { UserDefaults.standard.set(imageModel, forKey: "lauv.imageModel") }
     }
+    @Published var runnerEnabled: Bool {
+        didSet { UserDefaults.standard.set(runnerEnabled, forKey: "lauv.runnerEnabled") }
+    }
+    @Published var runnerURL: String {
+        didSet { UserDefaults.standard.set(runnerURL, forKey: "lauv.runnerURL") }
+    }
+    @Published var runnerToken: String {
+        didSet { KeychainStore.set(runnerToken, for: "runner_token") }
+    }
+    @Published var agentModeEnabled: Bool {
+        didSet { UserDefaults.standard.set(agentModeEnabled, forKey: "lauv.agentModeEnabled") }
+    }
 
     init() {
         let d = UserDefaults.standard
@@ -413,6 +428,10 @@ final class SettingsStore: ObservableObject {
         liveVoice = d.string(forKey: "lauv.liveVoice") ?? LiveVoice.aoede.rawValue
         historyLimit = (d.object(forKey: "lauv.historyLimit") as? Int) ?? 20
         imageModel = d.string(forKey: "lauv.imageModel") ?? SettingsStore.defaultImageModel
+        runnerEnabled = d.object(forKey: "lauv.runnerEnabled") as? Bool ?? false
+        runnerURL = d.string(forKey: "lauv.runnerURL") ?? ""
+        runnerToken = KeychainStore.get("runner_token")
+        agentModeEnabled = d.object(forKey: "lauv.agentModeEnabled") as? Bool ?? false
 
         // Limpieza de versiones anteriores (OpenRouter, ChatGPT, Claude, Paywall, Personalidades).
         for account in ["openrouter", "chatgpt", "claude"] {
@@ -424,7 +443,15 @@ final class SettingsStore: ObservableObject {
     }
 
     var toolCredentials: ToolCredentials {
-        ToolCredentials(githubToken: githubToken, driveToken: driveToken)
+        let oauthGitHub = KeychainHelper.read("github.oauth.access_token") ?? ""
+        let oauthDrive = KeychainHelper.read("gdrive.oauth.access_token") ?? ""
+        let resolvedGH = !oauthGitHub.trimmed.isEmpty ? oauthGitHub : githubToken
+        let resolvedDrive = !oauthDrive.trimmed.isEmpty ? oauthDrive : driveToken
+        return ToolCredentials(githubToken: resolvedGH, driveToken: resolvedDrive)
+    }
+
+    var canUseRemoteRunner: Bool {
+        runnerEnabled && !runnerURL.trimmed.isEmpty
     }
 
     /// Modelo de imágenes en uso (el predeterminado si el campo está vacío).
