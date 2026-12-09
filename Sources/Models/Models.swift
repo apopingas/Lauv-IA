@@ -132,6 +132,8 @@ struct AgentStep: Identifiable, Equatable, Sendable, Codable {
         case workspace
         case artifact
         case command
+        case browser
+        case code
     }
 
     var id = UUID()

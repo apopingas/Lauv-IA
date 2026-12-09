@@ -42,6 +42,10 @@ enum AgentToolRegistry {
         list.append(contentsOf: artifactSpecs)
         list.append(contentsOf: skillSpecs)
         list.append(contentsOf: workspaceSpecs)
+        list.append(contentsOf: browserSpecs)
+        list.append(contentsOf: codeSpecs)
+        list.append(contentsOf: memorySpecs)
+        list.append(contentsOf: appleSpecs)
         if credentials.hasGitHub { list.append(contentsOf: githubSpecs) }
         if credentials.hasDrive { list.append(contentsOf: driveSpecs) }
         return list
@@ -176,6 +180,159 @@ enum AgentToolRegistry {
                 "output_zip_path": ["type": "string", "description": "Nombre/ruta del .zip resultante (ej. 'proyecto_editado.zip')."]
             ],
             required: ["folder_path", "output_zip_path"]
+        )
+    ]
+
+    private static let browserSpecs: [Spec] = [
+        Spec(
+            name: "browser_navigate",
+            description: "Abre una URL en el navegador integrado de la app y devuelve el título y texto visible.",
+            properties: [
+                "url": ["type": "string", "description": "URL a abrir (ej. https://example.com)."]
+            ],
+            required: ["url"]
+        ),
+        Spec(
+            name: "browser_get_page_info",
+            description: "Lista los enlaces, campos de formulario y botones disponibles en la página actual del navegador.",
+            properties: [:],
+            required: []
+        ),
+        Spec(
+            name: "browser_extract",
+            description: "Extrae el texto visible de la página actual (o de un selector CSS específico).",
+            properties: [
+                "selector": ["type": "string", "description": "Selector CSS opcional (vacío para todo el body)."]
+            ],
+            required: []
+        ),
+        Spec(
+            name: "browser_click",
+            description: "Hace clic en un elemento de la página actual usando un selector CSS o texto del botón/enlace.",
+            properties: [
+                "selector": ["type": "string", "description": "Selector CSS o texto visible del enlace/botón."]
+            ],
+            required: ["selector"]
+        ),
+        Spec(
+            name: "browser_input",
+            description: "Escribe texto dentro de un input o textarea en la página actual del navegador.",
+            properties: [
+                "selector": ["type": "string", "description": "Selector CSS del campo."],
+                "text": ["type": "string", "description": "Texto a escribir."]
+            ],
+            required: ["selector", "text"]
+        ),
+        Spec(
+            name: "browser_scroll",
+            description: "Desplaza la página actual del navegador hacia arriba ('up') o abajo ('down').",
+            properties: [
+                "direction": ["type": "string", "description": "'down' o 'up'."]
+            ],
+            required: ["direction"]
+        ),
+        Spec(
+            name: "browser_execute_js",
+            description: "Ejecuta JavaScript dentro de la página actualmente abierta en el navegador.",
+            properties: [
+                "script": ["type": "string", "description": "Código JavaScript a evaluar en la página."]
+            ],
+            required: ["script"]
+        )
+    ]
+
+    private static let codeSpecs: [Spec] = [
+        Spec(
+            name: "execute_javascript",
+            description: "Ejecuta código JavaScript directamente en el iPhone (sandbox aislado con async/await y console.log) para cálculos, análisis de datos o pruebas rápidas.",
+            properties: [
+                "code": ["type": "string", "description": "Código JavaScript a ejecutar (puede usar return y await)."]
+            ],
+            required: ["code"]
+        )
+    ]
+
+    private static let memorySpecs: [Spec] = [
+        Spec(
+            name: "search_sessions",
+            description: "Busca en conversaciones pasadas guardadas en el iPhone usando búsqueda semántica local (NaturalLanguage) y palabras clave.",
+            properties: [
+                "query": ["type": "string", "description": "Tema o pregunta a recordar de chats anteriores."],
+                "limit": ["type": "integer", "description": "Máximo de resultados (por defecto 5)."]
+            ],
+            required: ["query"]
+        ),
+        Spec(
+            name: "recall_session",
+            description: "Recupera los mensajes de una conversación pasada encontrada con search_sessions.",
+            properties: [
+                "session_id": ["type": "string", "description": "UUID de la sesión a recuperar."]
+            ],
+            required: ["session_id"]
+        )
+    ]
+
+    private static let appleSpecs: [Spec] = [
+        Spec(
+            name: "clipboard_read",
+            description: "Lee el texto actual guardado en el portapapeles del iPhone.",
+            properties: [:],
+            required: []
+        ),
+        Spec(
+            name: "clipboard_write",
+            description: "Copia texto al portapapeles del iPhone.",
+            properties: [
+                "text": ["type": "string", "description": "Texto a copiar."]
+            ],
+            required: ["text"]
+        ),
+        Spec(
+            name: "calendar_list_events",
+            description: "Lista los próximos eventos del calendario del iPhone.",
+            properties: [
+                "days_ahead": ["type": "integer", "description": "Días hacia adelante a consultar (por defecto 7)."]
+            ],
+            required: []
+        ),
+        Spec(
+            name: "calendar_create_event",
+            description: "Crea un evento nuevo en el calendario del iPhone.",
+            properties: [
+                "title": ["type": "string", "description": "Título del evento."],
+                "start_iso": ["type": "string", "description": "Fecha y hora de inicio en formato ISO8601 o 'yyyy-MM-dd HH:mm'."],
+                "duration_minutes": ["type": "integer", "description": "Duración en minutos (por defecto 60)."],
+                "notes": ["type": "string", "description": "Notas opcionales."]
+            ],
+            required: ["title", "start_iso"]
+        ),
+        Spec(
+            name: "reminders_list",
+            description: "Lista los recordatorios pendientes del iPhone.",
+            properties: [
+                "include_completed": ["type": "boolean", "description": "Incluir completados (por defecto false)."]
+            ],
+            required: []
+        ),
+        Spec(
+            name: "reminders_create",
+            description: "Crea un recordatorio nuevo en la app Recordatorios del iPhone.",
+            properties: [
+                "title": ["type": "string", "description": "Título del recordatorio."],
+                "due_iso": ["type": "string", "description": "Fecha límite opcional (ISO8601 o 'yyyy-MM-dd HH:mm')."],
+                "notes": ["type": "string", "description": "Notas opcionales."]
+            ],
+            required: ["title"]
+        ),
+        Spec(
+            name: "notification_schedule",
+            description: "Programa una notificación local en el iPhone.",
+            properties: [
+                "title": ["type": "string", "description": "Título de la notificación."],
+                "body": ["type": "string", "description": "Texto de la notificación."],
+                "delay_seconds": ["type": "integer", "description": "Segundos hasta mostrarla (por defecto 5)."]
+            ],
+            required: ["title", "body"]
         )
     ]
 
@@ -403,6 +560,24 @@ enum AgentToolExecutor {
             let out = args["output_zip_path"] as? String ?? "archivo.zip"
             let file = (out as NSString).lastPathComponent
             return (.workspace, "Comprimiendo \(file)…")
+        case "browser_navigate":
+            return (.browser, "Abriendo página en navegador…")
+        case "browser_get_page_info", "browser_extract":
+            return (.browser, "Leyendo página web…")
+        case "browser_click", "browser_input", "browser_scroll", "browser_execute_js":
+            return (.browser, "Interactuando con la página…")
+        case "execute_javascript":
+            return (.code, "Ejecutando JavaScript…")
+        case "search_sessions", "recall_session":
+            return (.thinking, "Buscando en memoria local…")
+        case "clipboard_read", "clipboard_write":
+            return (.files, "Accediendo al portapapeles…")
+        case "calendar_list_events", "calendar_create_event":
+            return (.files, "Consultando Calendario…")
+        case "reminders_list", "reminders_create":
+            return (.files, "Consultando Recordatorios…")
+        case "notification_schedule":
+            return (.files, "Programando notificación…")
         default:
             return (.thinking, "Ejecutando \(call.name)…")
         }
@@ -675,6 +850,102 @@ enum AgentToolExecutor {
                 let file = (wsPath as NSString).lastPathComponent
                 return ToolExecutionResult(output: out, stepKind: .drive, stepTitle: "Subió \(file) a Drive")
 
+            case "browser_navigate":
+                let url = args["url"] as? String ?? ""
+                let res = try await InAppBrowserService.shared.navigate(to: url)
+                return ToolExecutionResult(output: jsonString(res), stepKind: .browser, stepTitle: "Abrió \(url)")
+
+            case "browser_get_page_info":
+                let res = try await InAppBrowserService.shared.getPageInfo()
+                return ToolExecutionResult(output: jsonString(res), stepKind: .browser, stepTitle: "Inspeccionó página")
+
+            case "browser_extract":
+                let selector = args["selector"] as? String
+                let text = try await InAppBrowserService.shared.extractText(selector: selector)
+                return ToolExecutionResult(output: text, stepKind: .browser, stepTitle: "Extrajo texto web")
+
+            case "browser_click":
+                let selector = args["selector"] as? String ?? ""
+                let res = try await InAppBrowserService.shared.click(selector: selector)
+                return ToolExecutionResult(output: jsonString(res), stepKind: .browser, stepTitle: "Clic en página")
+
+            case "browser_input":
+                let selector = args["selector"] as? String ?? ""
+                let text = args["text"] as? String ?? ""
+                let res = try await InAppBrowserService.shared.input(selector: selector, text: text)
+                return ToolExecutionResult(output: jsonString(res), stepKind: .browser, stepTitle: "Escribió en página")
+
+            case "browser_scroll":
+                let dir = args["direction"] as? String ?? "down"
+                let res = try await InAppBrowserService.shared.scroll(direction: dir)
+                return ToolExecutionResult(output: jsonString(res), stepKind: .browser, stepTitle: "Desplazó página")
+
+            case "browser_execute_js":
+                let script = args["script"] as? String ?? ""
+                let out = try await InAppBrowserService.shared.executeJS(script)
+                return ToolExecutionResult(output: out, stepKind: .browser, stepTitle: "JS en navegador")
+
+            case "execute_javascript":
+                let code = args["code"] as? String ?? ""
+                let res = await JSRuntimeService.shared.execute(code)
+                return ToolExecutionResult(output: jsonString(res), stepKind: .code, stepTitle: "Ejecutó JavaScript")
+
+            case "search_sessions":
+                let query = args["query"] as? String ?? ""
+                let limit = args["limit"] as? Int ?? 5
+                let hits = await MainActor.run {
+                    LocalMemoryRAG.shared.searchSessions(query: query, limit: limit)
+                }
+                return ToolExecutionResult(output: jsonString(hits), stepKind: .thinking, stepTitle: "Buscó en memoria (\(hits.count))")
+
+            case "recall_session":
+                let sid = args["session_id"] as? String ?? ""
+                let data = await MainActor.run {
+                    LocalMemoryRAG.shared.recallSession(sessionID: sid)
+                }
+                return ToolExecutionResult(output: jsonString(data), stepKind: .thinking, stepTitle: "Recordó chat anterior")
+
+            case "clipboard_read":
+                let res = await MainActor.run { AppleNativeTools.readClipboard() }
+                return ToolExecutionResult(output: jsonString(res), stepKind: .files, stepTitle: "Leyó portapapeles")
+
+            case "clipboard_write":
+                let text = args["text"] as? String ?? ""
+                let res = await MainActor.run { AppleNativeTools.writeClipboard(text) }
+                return ToolExecutionResult(output: jsonString(res), stepKind: .files, stepTitle: "Copió al portapapeles")
+
+            case "calendar_list_events":
+                let days = args["days_ahead"] as? Int ?? 7
+                let events = try await AppleNativeTools.listCalendarEvents(daysAhead: days)
+                return ToolExecutionResult(output: jsonString(events), stepKind: .files, stepTitle: "Calendario (\(events.count))")
+
+            case "calendar_create_event":
+                let title = args["title"] as? String ?? "Evento"
+                let startISO = args["start_iso"] as? String ?? ""
+                let duration = args["duration_minutes"] as? Int ?? 60
+                let notes = args["notes"] as? String ?? ""
+                let res = try await AppleNativeTools.createCalendarEvent(title: title, startISO: startISO, durationMinutes: duration, notes: notes)
+                return ToolExecutionResult(output: jsonString(res), stepKind: .files, stepTitle: "Creó evento «\(title)»")
+
+            case "reminders_list":
+                let includeDone = args["include_completed"] as? Bool ?? false
+                let items = try await AppleNativeTools.listReminders(includeCompleted: includeDone)
+                return ToolExecutionResult(output: jsonString(items), stepKind: .files, stepTitle: "Recordatorios (\(items.count))")
+
+            case "reminders_create":
+                let title = args["title"] as? String ?? "Recordatorio"
+                let due = args["due_iso"] as? String
+                let notes = args["notes"] as? String ?? ""
+                let res = try await AppleNativeTools.createReminder(title: title, dueISO: due, notes: notes)
+                return ToolExecutionResult(output: jsonString(res), stepKind: .files, stepTitle: "Creó recordatorio")
+
+            case "notification_schedule":
+                let title = args["title"] as? String ?? "Lauv AI"
+                let body = args["body"] as? String ?? ""
+                let delay = args["delay_seconds"] as? Int ?? 5
+                let res = try await AppleNativeTools.scheduleNotification(title: title, body: body, delaySeconds: delay)
+                return ToolExecutionResult(output: jsonString(res), stepKind: .files, stepTitle: "Notificación programada")
+
             default:
                 return ToolExecutionResult(
                     output: "Error: herramienta desconocida (\(call.name)).",
@@ -687,6 +958,8 @@ enum AgentToolExecutor {
             if call.name.hasPrefix("github_") { kind = .github }
             else if call.name.hasPrefix("drive_") { kind = .drive }
             else if call.name.hasPrefix("workspace_") { kind = .workspace }
+            else if call.name.hasPrefix("browser_") { kind = .browser }
+            else if call.name == "execute_javascript" { kind = .code }
             else if call.name.hasSuffix("_skill") { kind = .skill }
             else { kind = .thinking }
             return ToolExecutionResult(

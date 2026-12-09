@@ -34,6 +34,14 @@
 	<string>Lauv AI necesita acceso al micrófono para conversar por voz en tiempo real con Orión.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Lauv AI usa el reconocimiento de voz para convertir tu dictado en texto.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Lauv AI puede consultar y crear eventos en tu calendario cuando se lo pidas.</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>Lauv AI puede consultar y crear eventos en tu calendario cuando se lo pidas.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>Lauv AI puede leer y crear recordatorios en tu iPhone cuando se lo pidas.</string>
+	<key>NSRemindersUsageDescription</key>
+	<string>Lauv AI puede leer y crear recordatorios en tu iPhone cuando se lo pidas.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

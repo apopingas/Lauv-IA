@@ -540,6 +540,8 @@ struct AgentActivityView: View {
         case .workspace: return "archivebox"
         case .artifact: return "sparkles.rectangle.stack"
         case .command: return "terminal"
+        case .browser: return "safari"
+        case .code: return "terminal.fill"
         }
     }
 }

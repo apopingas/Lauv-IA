@@ -204,7 +204,10 @@ struct AIService: Sendable {
         let keywords = [
             "skill", "habilidad", "zip", "descomprim", "comprim", "workspace",
             "artifact", "html", "página web", "pagina web", "sitio web", "diagrama", "svg",
-            "http://", "https://", "descarga"
+            "http://", "https://", "descarga", "navegador", "browser", "abre ", "visita ",
+            "javascript", "ejecuta", "calcula", "código", "codigo",
+            "portapapeles", "clipboard", "calendario", "evento", "recordatorio", "notificación", "notificacion",
+            "recuerda", "hablamos", "chat anterior", "sesión", "sesion"
         ]
         return keywords.contains(where: { lastText.contains($0) })
     }
@@ -418,7 +421,37 @@ struct AIService: Sendable {
                 merged.append(turn)
             }
         }
-        return resolveAttachments(merged, allowBinary: allowImages)
+        let resolved = resolveAttachments(merged, allowBinary: allowImages)
+        return compactTurns(resolved)
+    }
+
+    /// Compresión automática de contexto: si el historial supera ~24,000 caracteres (~6-7k tokens),
+    /// resume los turnos antiguos en una nota compacta y conserva íntegros los últimos 6 turnos.
+    private static func compactTurns(_ turns: [ChatMessage], maxChars: Int = 24_000) -> [ChatMessage] {
+        let total = turns.reduce(0) { $0 + $1.text.count }
+        guard total > maxChars, turns.count > 6 else { return turns }
+
+        let keepCount = 6
+        let older = turns.dropLast(keepCount)
+        let recent = Array(turns.suffix(keepCount))
+
+        var summaryLines: [String] = []
+        for msg in older {
+            let roleLabel = msg.role == .user ? "Usuario" : "Lauv"
+            let snippet = msg.text.replacingOccurrences(of: "\n", with: " ").trimmed
+            if !snippet.isEmpty {
+                summaryLines.append("- \(roleLabel): \(String(snippet.prefix(180)))")
+            }
+        }
+        let summaryText = "[Resumen automático de mensajes anteriores para ahorrar contexto]:\n" + summaryLines.suffix(12).joined(separator: "\n")
+
+        var result = recent
+        if result.first?.role == .assistant {
+            result.insert(ChatMessage(role: .user, text: summaryText), at: 0)
+        } else if !result.isEmpty {
+            result[0].text = summaryText + "\n\n" + result[0].text
+        }
+        return result
     }
 
     /// Decide qué adjuntos viajan en esta petición:

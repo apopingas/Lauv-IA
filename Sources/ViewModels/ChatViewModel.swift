@@ -38,6 +38,7 @@ final class ChatViewModel: ObservableObject {
     func attach(_ context: ModelContext) {
         guard self.context == nil else { return }
         self.context = context
+        LocalMemoryRAG.shared.attach(context)
 
         var descriptor = FetchDescriptor<Conversation>(sortBy: [SortDescriptor(\.updatedAt, order: .reverse)])
         descriptor.fetchLimit = 1

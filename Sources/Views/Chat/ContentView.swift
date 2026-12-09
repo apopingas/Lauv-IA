@@ -18,6 +18,7 @@ struct ContentView: View {
 
     @State private var showSettings = false
     @State private var showArtifacts = false
+    @State private var showBrowser = false
     @State private var showPhotoPicker = false
     @State private var showCamera = false
     @State private var showLiveCall = false
@@ -188,6 +189,9 @@ struct ContentView: View {
         .sheet(isPresented: $showArtifacts) {
             ArtifactsZoneView()
         }
+        .sheet(isPresented: $showBrowser) {
+            InAppBrowserSheet()
+        }
         .sheet(isPresented: $showSetup) {
             KeySetupWizard()
                 .environmentObject(settings)
@@ -263,6 +267,14 @@ struct ContentView: View {
 
             // Bloque 3: cápsula independiente con acciones.
             HStack(spacing: 2) {
+                Button {
+                    showBrowser = true
+                } label: {
+                    Image(systemName: "safari")
+                }
+                .buttonStyle(HeaderActionButtonStyle())
+                .accessibilityLabel("Navegador integrado")
+
                 Button {
                     showArtifacts = true
                 } label: {
