@@ -53,5 +53,20 @@
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>
 	</array>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.lauv.app</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>lauvia</string>
+			</array>
+		</dict>
+	</array>
+	<key>LAUV_GITHUB_CLIENT_ID</key>
+	<string></string>
+	<key>LAUV_GOOGLE_CLIENT_ID</key>
+	<string></string>
 </dict>
 </plist>

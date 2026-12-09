@@ -13,6 +13,8 @@ struct IntegrationsSettingsView: View {
 
     @State private var safariItem: IdentifiableURL?
     @State private var copiedCode = false
+    @State private var showGitHubSetup = false
+    @State private var showDriveSetup = false
 
     var body: some View {
         NavigationStack {
@@ -77,7 +79,7 @@ struct IntegrationsSettingsView: View {
 
             case .awaitingUserCode(let userCode, let verifyURL):
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Copia este código e ingrésalo en GitHub:")
+                    Text("Copia este código y presiona Abrir GitHub:")
                         .font(.caption)
                         .foregroundStyle(.secondary)
 
@@ -118,7 +120,7 @@ struct IntegrationsSettingsView: View {
 
                     HStack(spacing: 6) {
                         ProgressView().controlSize(.small)
-                        Text("Esperando autorización en segundo plano…")
+                        Text("Esperando autorización…")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
@@ -128,15 +130,14 @@ struct IntegrationsSettingsView: View {
                 if case .error(let msg) = github.state {
                     Text(msg)
                         .font(.caption)
-                        .foregroundStyle(.red)
+                        .foregroundStyle(.secondary)
                 }
 
-                TextField("GitHub OAuth Client ID (Device Flow)", text: $github.clientID)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .glassField()
-
                 Button {
+                    if github.clientID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        withAnimation { showGitHubSetup = true }
+                        return
+                    }
                     copiedCode = false
                     Task {
                         await github.startDeviceFlow()
@@ -157,9 +158,20 @@ struct IntegrationsSettingsView: View {
                 .buttonStyle(.plain)
                 .disabled(github.isWorking)
 
-                Text("Usa GitHub Device Flow sin servidor propio. Activa «Enable Device Flow» en tu OAuth App de GitHub.")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                DisclosureGroup("Configurar Client ID (solo 1 vez)", isExpanded: $showGitHubSetup) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        TextField("GitHub OAuth Client ID", text: $github.clientID)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .glassField()
+                        Text("Crea una OAuth App en GitHub con «Enable Device Flow» activo y pega aquí su Client ID.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.top, 6)
+                }
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
             }
         }
     }
@@ -200,15 +212,14 @@ struct IntegrationsSettingsView: View {
                 if case .error(let msg) = drive.state {
                     Text(msg)
                         .font(.caption)
-                        .foregroundStyle(.red)
+                        .foregroundStyle(.secondary)
                 }
 
-                TextField("Google OAuth Client ID (iOS)", text: $drive.clientID)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .glassField()
-
                 Button {
+                    if drive.clientID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        withAnimation { showDriveSetup = true }
+                        return
+                    }
                     Task { await drive.signIn() }
                 } label: {
                     HStack {
@@ -223,9 +234,20 @@ struct IntegrationsSettingsView: View {
                 .buttonStyle(.plain)
                 .disabled(drive.isWorking)
 
-                Text("OAuth 2.0 + PKCE nativo con ASWebAuthenticationSession (scope: drive). Renueva el access token automáticamente.")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                DisclosureGroup("Configurar Client ID (solo 1 vez)", isExpanded: $showDriveSetup) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        TextField("Google OAuth Client ID (iOS)", text: $drive.clientID)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .glassField()
+                        Text("En Google Cloud Console crea un ID de cliente OAuth tipo iOS para el Bundle ID `com.lauv.app` y pégalo aquí una sola vez. Luego el botón abrirá la pantalla de «Permitir» directo.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.top, 6)
+                }
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
             }
         }
     }

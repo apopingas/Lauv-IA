@@ -44,7 +44,10 @@ final class GoogleDriveAuthService: NSObject, ObservableObject, ASWebAuthenticat
     private var authSession: ASWebAuthenticationSession?
 
     private override init() {
-        self.clientID = UserDefaults.standard.string(forKey: Self.clientIDStorageKey) ?? ""
+        let saved = UserDefaults.standard.string(forKey: Self.clientIDStorageKey) ?? ""
+        let bundled = (Bundle.main.object(forInfoDictionaryKey: "LAUV_GOOGLE_CLIENT_ID") as? String ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        self.clientID = saved.isEmpty ? bundled : saved
         self.redirectScheme = UserDefaults.standard.string(forKey: Self.redirectSchemeStorageKey) ?? ""
         super.init()
         restoreSession()

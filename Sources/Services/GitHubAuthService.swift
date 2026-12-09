@@ -46,7 +46,10 @@ final class GitHubAuthService: ObservableObject {
     private var pollingTask: Task<Void, Never>?
 
     private init() {
-        self.clientID = UserDefaults.standard.string(forKey: Self.clientIDStorageKey) ?? ""
+        let saved = UserDefaults.standard.string(forKey: Self.clientIDStorageKey) ?? ""
+        let bundled = (Bundle.main.object(forInfoDictionaryKey: "LAUV_GITHUB_CLIENT_ID") as? String ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        self.clientID = saved.isEmpty ? bundled : saved
         restoreSession()
     }
 
