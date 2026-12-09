@@ -3,7 +3,11 @@ name: Build IPA
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -47,3 +51,12 @@ jobs:
           name: LauvAI-ipa
           path: LauvAI.ipa
           if-no-files-found: error
+
+      - name: Publicar Release en GitHub
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" LauvAI.ipa \
+            --title "Lauv AI ${GITHUB_REF_NAME}" \
+            --generate-notes
