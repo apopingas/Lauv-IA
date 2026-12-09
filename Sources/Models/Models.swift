@@ -292,7 +292,7 @@ struct ChatMessage: Identifiable, Equatable, Sendable, Codable {
 struct AIConfig: Sendable {
     let provider: AIProvider
     let apiKey: String
-    let model: String
+    var model: String
     let systemPrompt: String
     let historyLimit: Int
     var webSearchEnabled: Bool = false
