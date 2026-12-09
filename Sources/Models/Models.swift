@@ -168,6 +168,8 @@ struct ChatMessage: Identifiable, Equatable, Sendable, Codable {
     var thinkingSeconds: Int = 0
     /// Artifacts creados en esta respuesta (HTML interactivo, SVG, documentos, código).
     var artifacts: [ArtifactItem] = []
+    /// Detalle técnico real cuando la respuesta falló (oculto tras una flecha desplegable).
+    var errorDetail: String? = nil
 
     init(
         role: ChatRole,
@@ -182,7 +184,8 @@ struct ChatMessage: Identifiable, Equatable, Sendable, Codable {
         thinking: String = "",
         steps: [AgentStep] = [],
         thinkingSeconds: Int = 0,
-        artifacts: [ArtifactItem] = []
+        artifacts: [ArtifactItem] = [],
+        errorDetail: String? = nil
     ) {
         self.role = role
         self.text = text
@@ -197,6 +200,7 @@ struct ChatMessage: Identifiable, Equatable, Sendable, Codable {
         self.steps = steps
         self.thinkingSeconds = thinkingSeconds
         self.artifacts = artifacts
+        self.errorDetail = errorDetail
     }
 
     /// Respuesta del asistente todavía sin contenido ni actividad visible.
@@ -205,7 +209,7 @@ struct ChatMessage: Identifiable, Equatable, Sendable, Codable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, role, text, isError, images, files, routedProvider, generatedImages, imageRequest, sources, thinking, steps, thinkingSeconds, artifacts
+        case id, role, text, isError, images, files, routedProvider, generatedImages, imageRequest, sources, thinking, steps, thinkingSeconds, artifacts, errorDetail
     }
 
     init(from decoder: Decoder) throws {
@@ -224,6 +228,7 @@ struct ChatMessage: Identifiable, Equatable, Sendable, Codable {
         steps = try c.decodeIfPresent([AgentStep].self, forKey: .steps) ?? []
         thinkingSeconds = try c.decodeIfPresent(Int.self, forKey: .thinkingSeconds) ?? 0
         artifacts = try c.decodeIfPresent([ArtifactItem].self, forKey: .artifacts) ?? []
+        errorDetail = try c.decodeIfPresent(String.self, forKey: .errorDetail)
     }
 }
 

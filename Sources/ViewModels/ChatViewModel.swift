@@ -363,7 +363,8 @@ final class ChatViewModel: ObservableObject {
             NotificationManager.shared.notifyFinished(title: "Lauv AI", body: result.text)
         } else {
             let failure: Error = error ?? AIError.noImage
-            messages.append(ChatMessage(role: .assistant, text: failure.localizedDescription, isError: true))
+            let info = Self.makeFriendlyError(failure)
+            messages.append(ChatMessage(role: .assistant, text: info.friendly, isError: true, errorDetail: info.detail))
         }
         save()
     }
@@ -660,16 +661,38 @@ final class ChatViewModel: ObservableObject {
 
         if let error {
             if !hasText { removeEmptyPlaceholder(id: replyID) }
-            messages.append(ChatMessage(role: .assistant, text: error.localizedDescription, isError: true))
+            let info = Self.makeFriendlyError(error)
+            messages.append(ChatMessage(role: .assistant, text: info.friendly, isError: true, errorDetail: info.detail))
         } else if !hasText {
             removeEmptyPlaceholder(id: replyID)
-            messages.append(ChatMessage(role: .assistant, text: AIError.emptyResponse.localizedDescription, isError: true))
+            let info = Self.makeFriendlyError(AIError.emptyResponse)
+            messages.append(ChatMessage(role: .assistant, text: info.friendly, isError: true, errorDetail: info.detail))
         } else {
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             NotificationManager.shared.notifyFinished(title: "Lauv AI", body: replyText)
         }
         save()
         if error == nil && hasText { generateTitleIfNeeded(config: config) }
+    }
+
+    private static func makeFriendlyError(_ error: Error) -> (friendly: String, detail: String) {
+        let raw = error.localizedDescription.trimmed
+        let lower = raw.lowercased()
+
+        let friendly: String
+        if lower.contains("cuota") || lower.contains("quota") || lower.contains("rate") || lower.contains("limit") || lower.contains("429") || lower.contains("too many") || lower.contains("exhausted") || lower.contains("límite") {
+            friendly = "No puedo hacer eso ahora, se alcanzó el límite o la cuota disponible. Intenta de nuevo en un momento o cambia de proveedor."
+        } else if lower.contains("clave") || lower.contains("api key") || lower.contains("unauthorized") || lower.contains("401") || lower.contains("403") || lower.contains("invalid_api_key") || lower.contains("credentials") {
+            friendly = "No puedo conectarme con esa clave ahora mismo. Revisa tu API Key en Ajustes."
+        } else if lower.contains("red") || lower.contains("network") || lower.contains("internet") || lower.contains("timed out") || lower.contains("timeout") || lower.contains("conexión") || lower.contains("offline") {
+            friendly = "No pude conectarme en este momento, algo falló con la red."
+        } else if lower.contains("vacía") || lower.contains("empty") {
+            friendly = "No recibí respuesta esta vez. ¿Lo intentamos de nuevo?"
+        } else {
+            friendly = "No puedo hacer eso ahora, algo no me lo permite."
+        }
+
+        return (friendly, raw)
     }
 
     private func removeEmptyPlaceholder(id: UUID? = nil) {

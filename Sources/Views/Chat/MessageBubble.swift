@@ -17,6 +17,7 @@ struct MessageBubble: View, Equatable {
     @State private var shareFile: ShareFile?
     @State private var viewingImage: ViewableImage?
     @State private var viewingArtifact: ArtifactItem?
+    @State private var showErrorDetail = false
     @State private var exportFailed = false
 
     /// Solo se vuelve a dibujar si cambia el mensaje (evita redibujar todas las burbujas en cada fragmento del streaming).
@@ -300,23 +301,56 @@ struct MessageBubble: View, Equatable {
     }
 
     private var errorBubble: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.orange)
-                Text(message.text)
-                    .font(.subheadline)
-                    .textSelection(.enabled)
-            }
-            if let onRetry {
-                Button(action: onRetry) {
-                    Label("Reintentar", systemImage: "arrow.clockwise")
-                        .font(.footnote.weight(.semibold))
+        let rawDetail = (message.errorDetail ?? "").trimmed
+        let hasDetail = !rawDetail.isEmpty && rawDetail != message.text.trimmed
+
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(message.text)
+                .font(.body)
+                .foregroundStyle(colorScheme == .dark ? .white.opacity(0.92) : .primary)
+                .textSelection(.enabled)
+
+            HStack(spacing: 14) {
+                if let onRetry {
+                    Button(action: onRetry) {
+                        Label("Reintentar", systemImage: "arrow.clockwise")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(accent)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if hasDetail {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            showErrorDetail.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: showErrorDetail ? "chevron.down" : "chevron.right")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text("Detalle")
+                                .font(.caption.weight(.medium))
+                        }
+                        .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
                 }
             }
+
+            if showErrorDetail, hasDetail {
+                Text(rawDetail)
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
         }
-        .padding(14)
-        .glass(in: shape, material: .ultraThinMaterial, tint: .red)
+        .padding(.horizontal, 4)
+        .padding(.vertical, 4)
     }
 }
 
