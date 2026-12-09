@@ -133,6 +133,7 @@ struct AIService: Sendable {
         onSources: (@Sendable ([WebSource]) -> Void)? = nil,
         onStep: (@Sendable (AgentStep.Kind, String, Bool) -> Void)? = nil,
         onArtifact: (@Sendable (ArtifactItem) -> Void)? = nil,
+        onFile: (@Sendable (GeneratedFile) -> Void)? = nil,
         onUsage: (@Sendable (Int) -> Void)? = nil
     ) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
@@ -160,6 +161,7 @@ struct AIService: Sendable {
                             onSources: onSources,
                             onStep: onStep,
                             onArtifact: onArtifact,
+                            onFile: onFile,
                             onUsage: onUsage
                         )
                     } else {
@@ -210,7 +212,8 @@ struct AIService: Sendable {
             "http://", "https://", "descarga", "navegador", "browser", "abre ", "visita ",
             "javascript", "ejecuta", "calcula", "código", "codigo",
             "portapapeles", "clipboard", "calendario", "evento", "recordatorio", "notificación", "notificacion",
-            "recuerda", "hablamos", "chat anterior", "sesión", "sesion"
+            "recuerda", "hablamos", "chat anterior", "sesión", "sesion",
+            "archivo", "documento", "pdf", "word", "docx", "csv", "excel", "xlsx", "json", "xml", "yaml", "sql", "script", "exporta", "genera un", "crea un", "hazme un"
         ]
         return keywords.contains(where: { lastText.contains($0) })
     }
@@ -713,6 +716,7 @@ struct AIService: Sendable {
         onSources: (@Sendable ([WebSource]) -> Void)?,
         onStep: (@Sendable (AgentStep.Kind, String, Bool) -> Void)?,
         onArtifact: (@Sendable (ArtifactItem) -> Void)?,
+        onFile: (@Sendable (GeneratedFile) -> Void)?,
         onUsage: (@Sendable (Int) -> Void)?
     ) async throws {
         let maxRounds = 16
@@ -797,6 +801,7 @@ struct AIService: Sendable {
                     let result = await AgentToolExecutor.execute(call, credentials: credentials)
                     onStep?(result.stepKind, result.stepTitle, true)
                     if let artifact = result.createdArtifact { onArtifact?(artifact) }
+                    if let file = result.createdFile { onFile?(file) }
                     messages.append([
                         "role": "tool",
                         "tool_call_id": call.id,
@@ -902,6 +907,7 @@ struct AIService: Sendable {
                     let result = await AgentToolExecutor.execute(call, credentials: credentials)
                     onStep?(result.stepKind, result.stepTitle, true)
                     if let artifact = result.createdArtifact { onArtifact?(artifact) }
+                    if let file = result.createdFile { onFile?(file) }
                     responseParts.append([
                         "functionResponse": [
                             "name": call.name,

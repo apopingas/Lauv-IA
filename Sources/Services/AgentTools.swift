@@ -25,6 +25,7 @@ struct ToolExecutionResult: Sendable {
     let stepKind: AgentStep.Kind
     let stepTitle: String
     var createdArtifact: ArtifactItem? = nil
+    var createdFile: GeneratedFile? = nil
 }
 
 // MARK: - Esquemas de herramientas (OpenAI / NVIDIA / Groq y Gemini)
@@ -93,6 +94,17 @@ enum AgentToolRegistry {
     }
 
     private static let artifactSpecs: [Spec] = [
+        Spec(
+            name: "create_file",
+            description: "Genera CUALQUIER tipo de archivo real (.pdf, .docx, .csv, .json, .html, .py, .swift, .js, .ts, .md, .txt, .svg, .xml, .yaml, .sql, .sh, .ics, .zip, etc.) y lo entrega al usuario en una tarjeta lista para compartir o guardar. Para .pdf y .docx escribe el contenido en Markdown y la app lo convierte a PDF/Word real.",
+            properties: [
+                "filename": ["type": "string", "description": "Nombre del archivo con extensión (ej. 'reporte.pdf', 'datos.csv', 'script.py', 'contrato.docx')."],
+                "content": ["type": "string", "description": "Contenido completo del archivo (texto, Markdown para PDF/DOCX, código, CSV, JSON, o Base64 si is_base64 es true)."],
+                "summary": ["type": "string", "description": "Descripción corta opcional del archivo."],
+                "is_base64": ["type": "boolean", "description": "Opcional: true solo si `content` viene codificado en Base64 binario."]
+            ],
+            required: ["filename", "content"]
+        ),
         Spec(
             name: "create_artifact",
             description: "Crea un Artifact visual o interactivo (página HTML/CSS/JS completa, diagrama SVG, documento Markdown o código) que se muestra como tarjeta en el chat y se abre con visor nativo en la app.",
@@ -537,6 +549,9 @@ enum AgentToolExecutor {
         case "save_skill":
             let name = args["name"] as? String ?? "skill"
             return (.skill, "Guardando skill «\(name)»…")
+        case "create_file":
+            let name = args["filename"] as? String ?? "archivo"
+            return (.files, "Generando \(name)…")
         case "create_artifact":
             let title = args["title"] as? String ?? "Artifact"
             return (.artifact, "Creando «\(title)»…")
@@ -588,6 +603,43 @@ enum AgentToolExecutor {
 
         do {
             switch call.name {
+            case "create_file":
+                let rawName = (args["filename"] as? String)?.trimmed ?? "archivo.txt"
+                let cleanName = (rawName as NSString).lastPathComponent.trimmed
+                let fileName = cleanName.isEmpty ? "archivo.txt" : cleanName
+                let content = args["content"] as? String ?? ""
+                let summary = args["summary"] as? String ?? ""
+                let isBase64 = args["is_base64"] as? Bool ?? false
+                let ext = (fileName as NSString).pathExtension.lowercased()
+                let wsPath = "Generated/\(fileName)"
+
+                let fileData: Data
+                if isBase64, let decoded = Data(base64Encoded: content.replacingOccurrences(of: "\n", with: "")) {
+                    fileData = decoded
+                } else if ext == "pdf" {
+                    let tempURL = try DocumentExporter.export(.pdf, markdown: content)
+                    fileData = try Data(contentsOf: tempURL)
+                } else if ext == "docx" || ext == "doc" {
+                    let tempURL = try DocumentExporter.export(.word, markdown: content)
+                    fileData = try Data(contentsOf: tempURL)
+                } else {
+                    fileData = Data(content.utf8)
+                }
+
+                _ = try WorkspaceManager.saveData(fileData, to: wsPath)
+                let generated = GeneratedFile(
+                    fileName: fileName,
+                    workspacePath: wsPath,
+                    byteCount: fileData.count,
+                    summary: summary
+                )
+                return ToolExecutionResult(
+                    output: jsonString(["ok": true, "filename": fileName, "workspace_path": wsPath, "bytes": fileData.count]),
+                    stepKind: .files,
+                    stepTitle: "Creó \(fileName)",
+                    createdFile: generated
+                )
+
             case "create_artifact":
                 let title = (args["title"] as? String)?.trimmed ?? "Artifact"
                 let kindRaw = (args["kind"] as? String)?.lowercased().trimmed ?? "html"

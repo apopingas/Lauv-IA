@@ -610,6 +610,14 @@ final class ChatViewModel: ObservableObject {
                                 }
                             }
                         },
+                        onFile: { [weak self] file in
+                            Task { @MainActor in
+                                guard let self, self.runID == myRun else { return }
+                                if let idx = self.messages.lastIndex(where: { $0.id == replyID }) {
+                                    self.messages[idx].generatedFiles.append(file)
+                                }
+                            }
+                        },
                         onUsage: { [weak self] totalTokens in
                             Task { @MainActor in
                                 guard let self, self.runID == myRun else { return }

@@ -223,6 +223,8 @@ struct ChatMessage: Identifiable, Equatable, Sendable, Codable {
     var errorDetail: String? = nil
     /// Modelo exacto que generó esta respuesta (ej. `kimi-k3.1-pro`, `flux.1-schnell`).
     var respondedModel: String? = nil
+    /// Archivos reales creados por la IA de cualquier formato (PDF, Word, CSV, JSON, código, ZIP, etc.).
+    var generatedFiles: [GeneratedFile] = []
 
     init(
         role: ChatRole,
@@ -239,7 +241,8 @@ struct ChatMessage: Identifiable, Equatable, Sendable, Codable {
         thinkingSeconds: Int = 0,
         artifacts: [ArtifactItem] = [],
         errorDetail: String? = nil,
-        respondedModel: String? = nil
+        respondedModel: String? = nil,
+        generatedFiles: [GeneratedFile] = []
     ) {
         self.role = role
         self.text = text
@@ -256,15 +259,16 @@ struct ChatMessage: Identifiable, Equatable, Sendable, Codable {
         self.artifacts = artifacts
         self.errorDetail = errorDetail
         self.respondedModel = respondedModel
+        self.generatedFiles = generatedFiles
     }
 
     /// Respuesta del asistente todavía sin contenido ni actividad visible.
     var isBlankAssistant: Bool {
-        role == .assistant && !isError && text.isEmpty && generatedImages.isEmpty && thinking.isEmpty && steps.isEmpty && artifacts.isEmpty
+        role == .assistant && !isError && text.isEmpty && generatedImages.isEmpty && thinking.isEmpty && steps.isEmpty && artifacts.isEmpty && generatedFiles.isEmpty
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, role, text, isError, images, files, routedProvider, generatedImages, imageRequest, sources, thinking, steps, thinkingSeconds, artifacts, errorDetail, respondedModel
+        case id, role, text, isError, images, files, routedProvider, generatedImages, imageRequest, sources, thinking, steps, thinkingSeconds, artifacts, errorDetail, respondedModel, generatedFiles
     }
 
     init(from decoder: Decoder) throws {
@@ -285,6 +289,34 @@ struct ChatMessage: Identifiable, Equatable, Sendable, Codable {
         artifacts = try c.decodeIfPresent([ArtifactItem].self, forKey: .artifacts) ?? []
         errorDetail = try c.decodeIfPresent(String.self, forKey: .errorDetail)
         respondedModel = try c.decodeIfPresent(String.self, forKey: .respondedModel)
+        generatedFiles = try c.decodeIfPresent([GeneratedFile].self, forKey: .generatedFiles) ?? []
+    }
+}
+
+/// Archivo real de cualquier formato creado por la IA y guardado en el workspace local para compartir o abrir.
+struct GeneratedFile: Identifiable, Equatable, Codable, Sendable {
+    var id: UUID
+    var fileName: String
+    var workspacePath: String
+    var byteCount: Int
+    var summary: String
+
+    init(
+        id: UUID = UUID(),
+        fileName: String,
+        workspacePath: String,
+        byteCount: Int,
+        summary: String = ""
+    ) {
+        self.id = id
+        self.fileName = fileName
+        self.workspacePath = workspacePath
+        self.byteCount = byteCount
+        self.summary = summary
+    }
+
+    var fileExtension: String {
+        (fileName as NSString).pathExtension.lowercased()
     }
 }
 
@@ -543,7 +575,7 @@ final class SettingsStore: ObservableObject {
                 prompt += "\n\nSkills instalados (usa `read_skill` cuando alguno aplique para cargar sus instrucciones completas, y `save_skill` si el usuario te enseña una habilidad nueva):\n" + list
             }
         }
-        prompt += "\n\nCuando crees una página web HTML interactiva, un diagrama SVG, un documento extenso o código reutilizable para el usuario, usa la herramienta `create_artifact` para que aparezca como tarjeta interactiva en el chat y en su zona de Artifacts (con visor HTML nativo). Si te dan una URL de un .zip o archivo para descargar al workspace, usa `workspace_download_url`."
+        prompt += "\n\nCuando te pidan crear, generar o exportar CUALQUIER tipo de archivo (PDF, Word .docx, Excel/CSV, JSON, HTML, código Swift/Python/JS/TS, SVG, Markdown, XML, SQL, YAML, ICS, TXT, ZIP, etc.), usa la herramienta `create_file` directamente sin dudar y nunca digas que no puedes generar archivos: la app crea el archivo real y se lo muestra al usuario en una tarjeta lista para compartir o guardar. Para páginas web HTML interactivas o diagramas SVG que quieras abrir en el visor nativo, puedes usar también `create_artifact`. Si te dan una URL de un .zip o archivo para descargar al workspace, usa `workspace_download_url`."
         return prompt
     }
 

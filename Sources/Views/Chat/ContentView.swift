@@ -669,35 +669,39 @@ struct ContentView: View {
                     .padding(.bottom, 2)
 
                 HStack(alignment: .center, spacing: 6) {
-                    attachMenu
-                    fileButton
-                    modelMenu
-                    autoModeButton
-                    contextRingButton
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(alignment: .center, spacing: 6) {
+                            attachMenu
+                            fileButton
+                            modelMenu
+                            autoModeButton
+                            contextRingButton
 
-                    if settings.canUseRemoteRunner {
-                        Button {
-                            settings.agentModeEnabled.toggle()
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "cpu")
-                                    .font(.system(size: 11, weight: .semibold))
-                                Text("Agente")
-                                    .font(.caption.weight(.semibold))
+                            if settings.canUseRemoteRunner {
+                                Button {
+                                    settings.agentModeEnabled.toggle()
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "cpu")
+                                            .font(.system(size: 11, weight: .semibold))
+                                        Text("Agente")
+                                            .font(.caption.weight(.semibold))
+                                    }
+                                    .foregroundStyle(settings.agentModeEnabled ? settings.provider.buttonForeground : .secondary)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 6)
+                                    .background(
+                                        settings.agentModeEnabled ? settings.provider.accentColor : Color.primary.opacity(0.08),
+                                        in: Capsule()
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Activar modo Agente Remoto")
                             }
-                            .foregroundStyle(settings.agentModeEnabled ? settings.provider.buttonForeground : .secondary)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 6)
-                            .background(
-                                settings.agentModeEnabled ? settings.provider.accentColor : Color.primary.opacity(0.08),
-                                in: Capsule()
-                            )
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Activar modo Agente Remoto")
+                        .padding(.vertical, 1)
                     }
-
-                    Spacer(minLength: 0)
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
                     // Micrófono contextual: solo con el campo de texto enfocado (o mientras se dicta).
                     if inputFocused || dictation.isRecording {

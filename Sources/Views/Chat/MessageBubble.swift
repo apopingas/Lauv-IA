@@ -131,6 +131,20 @@ struct MessageBubble: View, Equatable {
                         }
                     }
                 }
+                if !message.generatedFiles.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(message.generatedFiles) { file in
+                            GeneratedFileCard(file: file) {
+                                if let url = try? WorkspaceManager.resolve(file.workspacePath) {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    shareFile = ShareFile(url: url)
+                                } else {
+                                    exportFailed = true
+                                }
+                            }
+                        }
+                    }
+                }
                 if !message.sources.isEmpty {
                     sourcesStrip
                 }
@@ -547,5 +561,78 @@ struct AgentActivityView: View {
         case .browser: return "safari"
         case .code: return "terminal.fill"
         }
+    }
+}
+
+/// Tarjeta inline para cualquier archivo real generado por la IA, lista para compartir o guardar.
+struct GeneratedFileCard: View {
+    let file: GeneratedFile
+    let onShare: () -> Void
+
+    private var iconAndColor: (String, Color) {
+        switch file.fileExtension {
+        case "pdf": return ("doc.richtext.fill", .red)
+        case "docx", "doc": return ("doc.text.fill", .blue)
+        case "csv", "xlsx", "xls": return ("tablecells.fill", .green)
+        case "zip", "tar", "gz": return ("doc.zipper", .orange)
+        case "html", "htm": return ("globe", .cyan)
+        case "svg", "png", "jpg", "jpeg": return ("photo.fill", .purple)
+        case "json", "xml", "yaml", "yml": return ("curlybraces", .teal)
+        case "swift", "py", "js", "ts", "tsx", "jsx", "sh", "sql", "c", "cpp", "go", "rs":
+            return ("chevron.left.forwardslash.chevron.right", .indigo)
+        default:
+            return ("doc.fill", .blue)
+        }
+    }
+
+    var body: some View {
+        let (icon, color) = iconAndColor
+        Button(action: onShare) {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(color.opacity(0.18))
+                        .frame(width: 42, height: 42)
+                    Image(systemName: icon)
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(color)
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(file.fileName)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        if !file.fileExtension.isEmpty {
+                            Text(file.fileExtension.uppercased())
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(color)
+                        }
+                        Text(ByteCountFormatter.string(fromByteCount: Int64(file.byteCount), countStyle: .file))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        if !file.summary.trimmed.isEmpty {
+                            Text("· \(file.summary)")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+
+                Spacer(minLength: 8)
+
+                Label("Compartir", systemImage: "square.and.arrow.up")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(color)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 6)
+                    .background(color.opacity(0.16), in: Capsule())
+            }
+            .padding(12)
+            .glass(in: RoundedRectangle(cornerRadius: 18, style: .continuous), material: .regularMaterial)
+        }
+        .buttonStyle(.plain)
     }
 }
