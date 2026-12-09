@@ -20,6 +20,10 @@ final class ChatViewModel: ObservableObject {
     @Published private(set) var scrollTick = 0
     @Published private(set) var currentID: UUID?
     @Published private(set) var activeRunnerSessionId: String?
+    /// Tokens reales usados en la conversación actual (reportados por la API).
+    @Published private(set) var usedContextTokens: Int = 0
+    /// Último modelo efectivo usado (útil en modo Automático para el anillo de contexto).
+    @Published private(set) var lastUsedModel: String? = nil
 
     static let maxAttachments = 4
     static let maxFiles = 4
@@ -58,6 +62,9 @@ final class ChatViewModel: ObservableObject {
         pendingImages = []
         pendingFiles = []
         imageMode = false
+        let chars = target.messages.reduce(0) { $0 + $1.text.count }
+        usedContextTokens = chars / 4
+        lastUsedModel = target.messages.last(where: { $0.role == .assistant })?.respondedModel
     }
 
     func newConversation() {
@@ -69,6 +76,8 @@ final class ChatViewModel: ObservableObject {
         pendingImages = []
         pendingFiles = []
         imageMode = false
+        usedContextTokens = 0
+        lastUsedModel = nil
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 
@@ -144,15 +153,15 @@ final class ChatViewModel: ObservableObject {
         let text = input.trimmed
         guard (!text.isEmpty || !pendingImages.isEmpty || !pendingFiles.isEmpty), !isLoading else { return }
 
-        if imageMode {
+        // Regla obligatoria: en cualquier modo o proveedor, si pide generar una imagen, va directo a NVIDIA flux.1-schnell.
+        if imageMode || (pendingFiles.isEmpty && Self.isImageGenerationRequest(text)) {
             sendImageRequest(text: text, using: settings)
             return
         }
 
         let draft = ChatMessage(role: .user, text: text, images: pendingImages, files: pendingFiles)
 
-        // Archivos, imágenes y enlaces se procesan siempre con Orion: sin su clave no se envía
-        // (se conserva lo escrito y lo adjuntado) y se ofrece configurarla.
+        // Archivos PDF, imágenes y enlaces requieren clave de Orion si no se usa modo Automático con otro proveedor.
         if RequestRouting.needsGemini(draft) && settings.geminiKey.trimmed.isEmpty {
             geminiKeyRequired = true
             return
@@ -164,6 +173,18 @@ final class ChatViewModel: ObservableObject {
         Haptics.sendMessage()
         messages.append(draft)
         requestReply(settings: settings)
+    }
+
+    static func isImageGenerationRequest(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        let triggers = [
+            "créame una imagen", "creame una imagen", "crea una imagen", "crear una imagen",
+            "genera una imagen", "genérame una imagen", "generame una imagen",
+            "genera una foto", "créame una foto", "creame una foto", "hazme una foto",
+            "dibújame", "dibujame", "dibuja ", "hazme una imagen", "haz una imagen",
+            "create an image", "generate an image", "draw me", "generate a photo"
+        ]
+        return triggers.contains(where: { lower.contains($0) })
     }
 
     func queueMessageWhileRunning(using settings: SettingsStore) {
@@ -298,18 +319,26 @@ final class ChatViewModel: ObservableObject {
         NotificationManager.shared.requestAuthorizationIfNeeded()
         beginBackgroundTask()
 
-        let config = settings.makeConfig(for: .gemini)
-        let model = settings.resolvedImageModel
+        let geminiConfig = settings.makeConfig(for: .gemini)
+        let nvidiaKey = settings.nvidiaKey
+        let hasNvidia = !nvidiaKey.trimmed.isEmpty
+        let model = hasNvidia ? AIProvider.nvidiaImageModel : settings.resolvedImageModel
         let preferGemini = settings.useGeminiForImages
-        let routed: String? = (!preferGemini || settings.provider == .gemini) ? nil : AIProvider.gemini.rawValue
+        let routed: String? = hasNvidia ? (settings.provider == .nvidia ? nil : AIProvider.nvidia.rawValue) : nil
         let prompt = userMessage.text
         let references = userMessage.images
 
-        let engineName = preferGemini ? AIProvider.gemini.displayName : "Pollinations AI"
+        let engineName = hasNvidia ? "NVIDIA Flux" : (preferGemini ? AIProvider.gemini.displayName : "Pollinations AI")
         let initialSteps = [
             AgentStep(kind: .image, title: "Creando imagen con \(engineName)…", isDone: false)
         ]
-        let placeholder = ChatMessage(role: .assistant, text: "", routedProvider: routed, steps: initialSteps)
+        let placeholder = ChatMessage(
+            role: .assistant,
+            text: "",
+            routedProvider: routed,
+            steps: initialSteps,
+            respondedModel: hasNvidia ? AIProvider.nvidiaImageModel : "pollinations"
+        )
         let replyID = placeholder.id
         messages.append(placeholder)
 
@@ -323,17 +352,18 @@ final class ChatViewModel: ObservableObject {
                 let result = try await AIService.shared.generateImage(
                     prompt: prompt,
                     references: references,
-                    apiKey: config.apiKey,
+                    nvidiaKey: nvidiaKey,
+                    geminiKey: geminiConfig.apiKey,
                     model: model,
                     preferGemini: preferGemini
                 )
                 guard let self, self.runID == myRun else { return }
-                self.finishImage(replyID: replyID, result: result, error: nil, routed: routed, config: config)
+                self.finishImage(replyID: replyID, result: result, error: nil, routed: routed, config: geminiConfig)
             } catch is CancellationError {
                 return
             } catch {
                 guard let self, self.runID == myRun else { return }
-                self.finishImage(replyID: replyID, result: nil, error: error, routed: routed, config: config)
+                self.finishImage(replyID: replyID, result: nil, error: error, routed: routed, config: geminiConfig)
             }
         }
     }
@@ -398,14 +428,25 @@ final class ChatViewModel: ObservableObject {
         NotificationManager.shared.requestAuthorizationIfNeeded()
         beginBackgroundTask()
 
-        // Enrutamiento automático: archivos, imágenes y enlaces (web o YouTube) van siempre a Orion,
-        // aunque el proveedor elegido sea otro.
         let selected = settings.makeConfig()
         let lastUser = messages.last
         let needsGemini = lastUser.map { RequestRouting.needsGemini($0) } ?? false
-        let config = needsGemini ? settings.makeConfig(for: .gemini) : selected
-        let routedProvider: String? = (needsGemini && selected.provider != .gemini) ? AIProvider.gemini.rawValue : nil
-        let links = needsGemini ? LinkParser.links(in: lastUser?.text ?? "") : []
+
+        let config: AIConfig
+        let routedProvider: String?
+        if settings.autoModeEnabled, let userMsg = lastUser {
+            config = Self.resolveAutomaticConfig(for: userMsg, settings: settings)
+            routedProvider = config.provider != selected.provider ? config.provider.rawValue : nil
+        } else if needsGemini {
+            config = settings.makeConfig(for: .gemini)
+            routedProvider = selected.provider != .gemini ? AIProvider.gemini.rawValue : nil
+        } else {
+            config = selected
+            routedProvider = nil
+        }
+
+        lastUsedModel = config.model
+        let links = (config.provider == .gemini) ? LinkParser.links(in: lastUser?.text ?? "") : []
 
         var initialSteps: [AgentStep] = []
         let attachmentCount = (lastUser?.files.count ?? 0) + (lastUser?.images.count ?? 0)
@@ -431,7 +472,13 @@ final class ChatViewModel: ObservableObject {
         }
 
         let history = messages
-        let placeholder = ChatMessage(role: .assistant, text: "", routedProvider: routedProvider, steps: initialSteps)
+        let placeholder = ChatMessage(
+            role: .assistant,
+            text: "",
+            routedProvider: routedProvider,
+            steps: initialSteps,
+            respondedModel: config.model
+        )
         let replyID = placeholder.id
         messages.append(placeholder)
 
@@ -562,6 +609,12 @@ final class ChatViewModel: ObservableObject {
                                     self.messages[idx].artifacts.append(artifact)
                                 }
                             }
+                        },
+                        onUsage: { [weak self] totalTokens in
+                            Task { @MainActor in
+                                guard let self, self.runID == myRun else { return }
+                                self.usedContextTokens = totalTokens
+                            }
                         }
                     )
                     for try await delta in stream {
@@ -584,6 +637,62 @@ final class ChatViewModel: ObservableObject {
                 self.finish(replyID: replyID, error: error, config: config)
             }
         }
+    }
+
+    /// Enrutador del modo «Automático»: elige el modelo ideal según el tipo de mensaje y las claves configuradas.
+    private static func resolveAutomaticConfig(for message: ChatMessage, settings: SettingsStore) -> AIConfig {
+        let text = message.text.trimmed
+        let lower = text.lowercased()
+        let hasFiles = !message.files.isEmpty
+        let hasImages = !message.images.isEmpty
+        let hasLinks = !LinkParser.links(in: text).isEmpty
+
+        let hasGemini = !settings.geminiKey.trimmed.isEmpty
+        let hasNvidia = !settings.nvidiaKey.trimmed.isEmpty
+        let hasGroq = !settings.groqKey.trimmed.isEmpty
+
+        func make(_ provider: AIProvider, model: String) -> AIConfig {
+            var cfg = settings.makeConfig(for: provider)
+            cfg.model = model
+            return cfg
+        }
+
+        // 1. Archivos adjuntos, imágenes o enlaces -> Orion (Gemini)
+        if hasFiles || hasImages || hasLinks {
+            if hasGemini {
+                return make(.gemini, model: hasFiles ? "gemini-3.8-flash" : "gemini-4-hydrogen")
+            }
+            if hasNvidia {
+                return make(.nvidia, model: "mistralai/mistral-large-4")
+            }
+        }
+
+        // 2. Código pesado, planificación o tareas complejas -> NVIDIA
+        let codeKeywords = ["código", "codigo", "swift", "python", "typescript", "javascript", "error", "bug", "refactor", "función", "funcion", "api", "sql", "html", "css", "github", "repo", "zip"]
+        let planKeywords = ["plan", "arquitectura", "diseña", "analiza", "estrategia", "paso a paso", "compara", "razona", "explica en detalle"]
+        let isCode = codeKeywords.contains(where: { lower.contains($0) }) || text.contains("```")
+        let isPlan = planKeywords.contains(where: { lower.contains($0) }) || text.count > 160
+
+        if isCode || isPlan {
+            if hasNvidia {
+                return make(.nvidia, model: isCode ? "moonshotai/kimi-k3.1-pro" : "nvidia/nemotron-3-ultra-550b")
+            }
+            if hasGemini {
+                return make(.gemini, model: "gemini-3.8-flash")
+            }
+        }
+
+        // 3. Mensajes cortos o preguntas rápidas -> Groq
+        if hasGroq {
+            return make(.groq, model: text.count <= 60 ? "openai/gpt-oss-20b" : "openai/gpt-oss-120b")
+        }
+        if hasGemini {
+            return make(.gemini, model: "gemini-4-hydrogen")
+        }
+        if hasNvidia {
+            return make(.nvidia, model: "moonshotai/kimi-k3.1-pro")
+        }
+        return settings.makeConfig()
     }
 
     private func append(_ text: String, to id: UUID) {

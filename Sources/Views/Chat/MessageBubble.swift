@@ -134,7 +134,11 @@ struct MessageBubble: View, Equatable {
                 if !message.sources.isEmpty {
                     sourcesStrip
                 }
-                if let routed = message.routedProvider.flatMap({ AIProvider(rawValue: $0) }) {
+                if let modelID = message.respondedModel, !modelID.trimmed.isEmpty, !isStreaming {
+                    Text("Respondido por: \(AIProvider.displayModelName(modelID))")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary.opacity(0.8))
+                } else if let routed = message.routedProvider.flatMap({ AIProvider(rawValue: $0) }) {
                     Label("Procesado con \(routed.displayName)", systemImage: "arrow.triangle.branch")
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(.secondary)

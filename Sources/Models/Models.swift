@@ -49,38 +49,84 @@ enum AIProvider: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Solo Orion recibe imágenes y archivos (el enrutamiento automático los envía allí);
-    /// Groq y NVIDIA trabajan con texto.
+    /// Modelos multimodales activos: Orion (todos) y NVIDIA multimodales.
     var supportsImages: Bool {
-        self == .gemini
+        self == .gemini || self == .nvidia
     }
+
+    static let nvidiaImageModel = "black-forest-labs/flux.1-schnell"
+    static let groqWhisperModel = "whisper-large-v3-turbo"
 
     var defaultModel: String {
         switch self {
         case .groq: return "openai/gpt-oss-120b"
-        case .gemini: return "gemini-3.5-flash-lite"
-        case .nvidia: return "meta/llama-3.3-70b-instruct"
+        case .gemini: return "gemini-4-hydrogen"
+        case .nvidia: return "moonshotai/kimi-k3.1-pro"
         }
     }
 
+    /// Únicamente los modelos activos de chat/texto (oculta modelos de generación de imágenes como flux.1-schnell).
     var suggestedModels: [String] {
         switch self {
-        case .groq: return ["openai/gpt-oss-120b", "openai/gpt-oss-20b"]
-        case .gemini: return ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash"]
+        case .gemini:
+            return [
+                "gemini-4-hydrogen",
+                "gemini-3.8-flash",
+                "gemini-3.5-flash-lite",
+                "gemma-4"
+            ]
         case .nvidia:
             return [
-                "meta/llama-3.3-70b-instruct",
-                "nvidia/llama-3.1-nemotron-70b-instruct",
-                "deepseek-ai/deepseek-r1",
-                "qwen/qwen2.5-coder-32b-instruct",
-                "mistralai/mistral-large-2-instruct"
+                "mistralai/mistral-large-4",
+                "minimaxai/minimax-m3.1-flash",
+                "z-ai/glm-5.3-flash",
+                "moonshotai/kimi-k3.1-pro",
+                "nvidia/nemotron-3-ultra-550b",
+                "nvidia/nemotron-3.5-lightning-30b"
+            ]
+        case .groq:
+            return [
+                "openai/gpt-oss-120b",
+                "qwen/qwen3.8-27b",
+                "openai/gpt-oss-20b"
             ]
         }
     }
 
-    /// Nombre legible de un modelo.
+    /// Nombre legible de un modelo para menús y etiquetas.
     func modelLabel(_ id: String) -> String {
-        id
+        Self.displayModelName(id)
+    }
+
+    static func displayModelName(_ id: String) -> String {
+        switch id {
+        case "mistralai/mistral-large-4": return "Mistral Large 4"
+        case "z-ai/glm-5.3-flash": return "GLM 5.3 Flash"
+        case "nvidia/nemotron-3-ultra-550b": return "Nemotron 3 Ultra 550B"
+        case "nvidia/nemotron-3.5-lightning-30b": return "Nemotron 3.5 Lightning 30B"
+        case "black-forest-labs/flux.1-schnell": return "flux.1-schnell"
+        default:
+            if let slash = id.lastIndex(of: "/") {
+                return String(id[id.index(after: slash)...])
+            }
+            return id
+        }
+    }
+
+    /// Límite máximo de ventana de contexto (tokens) por modelo.
+    static func maxContext(for model: String) -> Int {
+        switch model {
+        case "gemma-4":
+            return 262_000
+        case "openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b":
+            return 128_000
+        case "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite",
+             "mistralai/mistral-large-4", "minimaxai/minimax-m3.1-flash", "z-ai/glm-5.3-flash",
+             "moonshotai/kimi-k3.1-pro", "nvidia/nemotron-3-ultra-550b", "nvidia/nemotron-3.5-lightning-30b":
+            return 1_000_000
+        default:
+            return 128_000
+        }
     }
 
     /// Modelos retirados o limitados por los proveedores; si hay uno guardado se sustituye por el predeterminado.
@@ -88,7 +134,10 @@ enum AIProvider: String, CaseIterable, Identifiable {
         "llama-3.3-70b-versatile", "llama-3.1-8b-instant", "qwen/qwen3-32b",
         "meta-llama/llama-4-scout-17b-16e-instruct",
         "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro",
-        "gemini-2.0-flash", "gemini-2.0-flash-lite"
+        "gemini-2.0-flash", "gemini-2.0-flash-lite", "gemini-3.6-flash",
+        "meta/llama-3.3-70b-instruct", "nvidia/llama-3.1-nemotron-70b-instruct",
+        "deepseek-ai/deepseek-r1", "qwen/qwen2.5-coder-32b-instruct",
+        "mistralai/mistral-large-2-instruct"
     ]
 
     var keyHint: String {
@@ -172,6 +221,8 @@ struct ChatMessage: Identifiable, Equatable, Sendable, Codable {
     var artifacts: [ArtifactItem] = []
     /// Detalle técnico real cuando la respuesta falló (oculto tras una flecha desplegable).
     var errorDetail: String? = nil
+    /// Modelo exacto que generó esta respuesta (ej. `kimi-k3.1-pro`, `flux.1-schnell`).
+    var respondedModel: String? = nil
 
     init(
         role: ChatRole,
@@ -187,7 +238,8 @@ struct ChatMessage: Identifiable, Equatable, Sendable, Codable {
         steps: [AgentStep] = [],
         thinkingSeconds: Int = 0,
         artifacts: [ArtifactItem] = [],
-        errorDetail: String? = nil
+        errorDetail: String? = nil,
+        respondedModel: String? = nil
     ) {
         self.role = role
         self.text = text
@@ -203,6 +255,7 @@ struct ChatMessage: Identifiable, Equatable, Sendable, Codable {
         self.thinkingSeconds = thinkingSeconds
         self.artifacts = artifacts
         self.errorDetail = errorDetail
+        self.respondedModel = respondedModel
     }
 
     /// Respuesta del asistente todavía sin contenido ni actividad visible.
@@ -211,7 +264,7 @@ struct ChatMessage: Identifiable, Equatable, Sendable, Codable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, role, text, isError, images, files, routedProvider, generatedImages, imageRequest, sources, thinking, steps, thinkingSeconds, artifacts, errorDetail
+        case id, role, text, isError, images, files, routedProvider, generatedImages, imageRequest, sources, thinking, steps, thinkingSeconds, artifacts, errorDetail, respondedModel
     }
 
     init(from decoder: Decoder) throws {
@@ -231,6 +284,7 @@ struct ChatMessage: Identifiable, Equatable, Sendable, Codable {
         thinkingSeconds = try c.decodeIfPresent(Int.self, forKey: .thinkingSeconds) ?? 0
         artifacts = try c.decodeIfPresent([ArtifactItem].self, forKey: .artifacts) ?? []
         errorDetail = try c.decodeIfPresent(String.self, forKey: .errorDetail)
+        respondedModel = try c.decodeIfPresent(String.self, forKey: .respondedModel)
     }
 }
 
@@ -411,6 +465,9 @@ final class SettingsStore: ObservableObject {
     @Published var agentModeEnabled: Bool {
         didSet { UserDefaults.standard.set(agentModeEnabled, forKey: "lauv.agentModeEnabled") }
     }
+    @Published var autoModeEnabled: Bool {
+        didSet { UserDefaults.standard.set(autoModeEnabled, forKey: "lauv.autoModeEnabled") }
+    }
 
     init() {
         let d = UserDefaults.standard
@@ -422,8 +479,10 @@ final class SettingsStore: ObservableObject {
         driveToken = KeychainStore.get("google_drive")
 
         func stored(_ key: String, _ provider: AIProvider) -> String {
-            guard let value = d.string(forKey: key) else { return provider.defaultModel }
-            return AIProvider.retiredModels.contains(value) ? provider.defaultModel : value
+            guard let value = d.string(forKey: key), provider.suggestedModels.contains(value) else {
+                return provider.defaultModel
+            }
+            return value
         }
         groqModel = stored("lauv.groqModel", .groq)
         geminiModel = stored("lauv.geminiModel", .gemini)
@@ -435,13 +494,14 @@ final class SettingsStore: ObservableObject {
         useGeminiForImages = d.object(forKey: "lauv.useGeminiForImages") as? Bool ?? false
         liveVoice = d.string(forKey: "lauv.liveVoice") ?? LiveVoice.aoede.rawValue
         historyLimit = (d.object(forKey: "lauv.historyLimit") as? Int) ?? 20
-        imageModel = d.string(forKey: "lauv.imageModel") ?? SettingsStore.defaultImageModel
+        imageModel = AIProvider.nvidiaImageModel
         runnerEnabled = d.object(forKey: "lauv.runnerEnabled") as? Bool ?? false
         runnerURL = d.string(forKey: "lauv.runnerURL") ?? ""
         runnerToken = KeychainStore.get("runner_token")
         agentModeEnabled = d.object(forKey: "lauv.agentModeEnabled") as? Bool ?? false
+        autoModeEnabled = d.object(forKey: "lauv.autoModeEnabled") as? Bool ?? false
 
-        // Limpieza de versiones anteriores (OpenRouter, ChatGPT, Claude, Paywall, Personalidades).
+        // Limpieza de versiones anteriores.
         for account in ["openrouter", "chatgpt", "claude"] {
             KeychainStore.set("", for: account)
         }

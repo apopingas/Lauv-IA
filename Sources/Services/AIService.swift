@@ -132,7 +132,8 @@ struct AIService: Sendable {
         onThinking: (@Sendable (String) -> Void)? = nil,
         onSources: (@Sendable ([WebSource]) -> Void)? = nil,
         onStep: (@Sendable (AgentStep.Kind, String, Bool) -> Void)? = nil,
-        onArtifact: (@Sendable (ArtifactItem) -> Void)? = nil
+        onArtifact: (@Sendable (ArtifactItem) -> Void)? = nil,
+        onUsage: (@Sendable (Int) -> Void)? = nil
     ) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
@@ -158,7 +159,8 @@ struct AIService: Sendable {
                             onThinking: onThinking,
                             onSources: onSources,
                             onStep: onStep,
-                            onArtifact: onArtifact
+                            onArtifact: onArtifact,
+                            onUsage: onUsage
                         )
                     } else {
                         let request = try Self.buildRequest(turns: turns, key: key, config: config, stream: true, context: context)
@@ -176,7 +178,8 @@ struct AIService: Sendable {
                                 _ = continuation.yield(text)
                             },
                             onThinking: onThinking,
-                            onSources: onSources
+                            onSources: onSources,
+                            onUsage: onUsage
                         )
                     }
                     continuation.finish()
@@ -212,18 +215,68 @@ struct AIService: Sendable {
         return keywords.contains(where: { lastText.contains($0) })
     }
 
-    /// Crea una imagen:
-    /// - Si `preferGemini` está activo y hay clave de Orion, intenta primero con Gemini (con respaldo a Pollinations AI).
-    /// - Si no, usa Pollinations AI directamente (gratis y sin clave).
-    func generateImage(prompt: String, references: [Data], apiKey: String, model: String, preferGemini: Bool) async throws -> GeneratedImageResult {
-        if preferGemini, !apiKey.trimmed.isEmpty {
+    /// Crea una imagen usando NVIDIA NIM (`black-forest-labs/flux.1-schnell`) con la misma API Key de NVIDIA.
+    /// Si falta la clave de NVIDIA, respalda con Pollinations AI para no bloquear al usuario.
+    func generateImage(prompt: String, references: [Data], nvidiaKey: String, geminiKey: String, model: String, preferGemini: Bool) async throws -> GeneratedImageResult {
+        let nvKey = nvidiaKey.trimmed
+        if !nvKey.isEmpty {
+            return try await generateNvidiaFluxImage(prompt: prompt, apiKey: nvKey)
+        }
+        if preferGemini, !geminiKey.trimmed.isEmpty {
             do {
-                return try await generateGeminiImage(prompt: prompt, references: references, apiKey: apiKey, model: model)
+                return try await generateGeminiImage(prompt: prompt, references: references, apiKey: geminiKey, model: model)
             } catch let error as AIError {
                 guard Self.shouldFallBackToPollinations(error) else { throw error }
             }
         }
         return try await generatePollinationsImage(prompt: prompt, ignoredReferences: !references.isEmpty)
+    }
+
+    /// NVIDIA NIM GenAI: `black-forest-labs/flux.1-schnell`
+    func generateNvidiaFluxImage(prompt: String, apiKey: String) async throws -> GeneratedImageResult {
+        let key = apiKey.trimmed
+        guard !key.isEmpty else { throw AIError.missingKey(.nvidia) }
+
+        guard let url = URL(string: "https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux.1-schnell") else {
+            throw AIError.invalidURL
+        }
+
+        let body: [String: Any] = [
+            "prompt": String(prompt.trimmed.prefix(1_000)),
+            "width": 1024,
+            "height": 1024,
+            "seed": 0,
+            "steps": 4
+        ]
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 120
+        req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let data = try await perform(req, provider: .nvidia, model: AIProvider.nvidiaImageModel)
+        guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            throw AIError.noImage
+        }
+
+        var b64: String?
+        if let image = json["image"] as? String {
+            b64 = image
+        } else if let artifacts = json["artifacts"] as? [[String: Any]],
+                  let first = artifacts.first?["base64"] as? String {
+            b64 = first
+        } else if let dataArr = json["data"] as? [[String: Any]],
+                  let first = dataArr.first?["b64_json"] as? String {
+            b64 = first
+        }
+
+        guard let encoded = b64, let raw = Data(base64Encoded: encoded) else {
+            throw AIError.noImage
+        }
+        return GeneratedImageResult(images: [raw], text: "")
     }
 
     /// Errores de Gemini tras los cuales tiene sentido probar con Pollinations. Los bloqueos de seguridad
@@ -530,7 +583,10 @@ struct AIService: Sendable {
                 "messages": messages,
                 "temperature": temperature
             ]
-            if stream { body["stream"] = true }
+            if stream {
+                body["stream"] = true
+                body["stream_options"] = ["include_usage": true]
+            }
             let endpoint = config.provider == .nvidia
                 ? "https://integrate.api.nvidia.com/v1/chat/completions"
                 : "https://api.groq.com/openai/v1/chat/completions"
@@ -656,7 +712,8 @@ struct AIService: Sendable {
         onThinking: (@Sendable (String) -> Void)?,
         onSources: (@Sendable ([WebSource]) -> Void)?,
         onStep: (@Sendable (AgentStep.Kind, String, Bool) -> Void)?,
-        onArtifact: (@Sendable (ArtifactItem) -> Void)?
+        onArtifact: (@Sendable (ArtifactItem) -> Void)?,
+        onUsage: (@Sendable (Int) -> Void)?
     ) async throws {
         let maxRounds = 16
         let system = config.systemPrompt.trimmed
@@ -681,7 +738,8 @@ struct AIService: Sendable {
                     "model": config.model,
                     "messages": messages,
                     "temperature": Self.temperature,
-                    "stream": true
+                    "stream": true,
+                    "stream_options": ["include_usage": true]
                 ]
                 if !tools.isEmpty { body["tools"] = tools }
 
@@ -709,7 +767,8 @@ struct AIService: Sendable {
                         onText(chunk)
                     },
                     onThinking: onThinking,
-                    onSources: onSources
+                    onSources: onSources,
+                    onUsage: onUsage
                 )
                 guard !toolCalls.isEmpty else { return }
 
@@ -810,7 +869,8 @@ struct AIService: Sendable {
                         onText(chunk)
                     },
                     onThinking: onThinking,
-                    onSources: onSources
+                    onSources: onSources,
+                    onUsage: onUsage
                 )
                 guard !toolCalls.isEmpty else { return }
 
@@ -861,7 +921,8 @@ struct AIService: Sendable {
         allowEmptyText: Bool,
         onText: @escaping (String) -> Void,
         onThinking: (@Sendable (String) -> Void)?,
-        onSources: (@Sendable ([WebSource]) -> Void)?
+        onSources: (@Sendable ([WebSource]) -> Void)?,
+        onUsage: (@Sendable (Int) -> Void)? = nil
     ) async throws -> [ToolCallRequest] {
         do {
             let (bytes, response) = try await session.bytes(for: request)
@@ -895,6 +956,18 @@ struct AIService: Sendable {
                     let data = payload.data(using: .utf8),
                     let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
                 else { continue }
+
+                if let onUsage {
+                    if format == .openAI,
+                       let usage = json["usage"] as? [String: Any],
+                       let total = usage["total_tokens"] as? Int, total > 0 {
+                        onUsage(total)
+                    } else if format == .gemini,
+                              let meta = json["usageMetadata"] as? [String: Any],
+                              let total = meta["totalTokenCount"] as? Int, total > 0 {
+                        onUsage(total)
+                    }
+                }
 
                 if format == .gemini, let onSources {
                     let sources = Self.extractGroundingSources(from: json)

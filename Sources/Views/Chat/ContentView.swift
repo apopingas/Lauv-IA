@@ -19,6 +19,7 @@ struct ContentView: View {
     @State private var showSettings = false
     @State private var showArtifacts = false
     @State private var showBrowser = false
+    @State private var showContextPopover = false
     @State private var showPhotoPicker = false
     @State private var showCamera = false
     @State private var showLiveCall = false
@@ -326,36 +327,38 @@ struct ContentView: View {
     }
 
     /// Selector de proveedor y modelo compacto dentro del cuadro de texto.
+    /// - Tocar: elige entre Orion, Groq y NVIDIA (o despliega submenús por proveedor).
+    /// - Mantener presionado: despliega los modelos de chat/texto del proveedor activo.
     private var modelMenu: some View {
         Menu {
             ForEach(AIProvider.allCases) { provider in
-                Button {
-                    settings.provider = provider
+                Menu {
+                    Button {
+                        settings.autoModeEnabled = false
+                        settings.provider = provider
+                    } label: {
+                        Label("Usar \(provider.displayName)", systemImage: settings.provider == provider && !settings.autoModeEnabled ? "checkmark.circle.fill" : provider.symbol)
+                    }
+                    Divider()
+                    ForEach(provider.suggestedModels, id: \.self) { model in
+                        Button {
+                            settings.autoModeEnabled = false
+                            settings.provider = provider
+                            settings.setModel(model, for: provider)
+                        } label: {
+                            if settings.provider == provider && settings.model(for: provider) == model {
+                                Label(provider.modelLabel(model), systemImage: "checkmark")
+                            } else {
+                                Text(provider.modelLabel(model))
+                            }
+                        }
+                    }
                 } label: {
                     Label(
                         provider.displayName,
-                        systemImage: settings.provider == provider ? "checkmark" : provider.symbol
+                        systemImage: settings.provider == provider && !settings.autoModeEnabled ? "checkmark" : provider.symbol
                     )
-                    Text(provider.tagline)
                 }
-            }
-
-            Divider()
-
-            Menu {
-                ForEach(settings.provider.suggestedModels, id: \.self) { model in
-                    Button {
-                        settings.setModel(model, for: settings.provider)
-                    } label: {
-                        if settings.model(for: settings.provider) == model {
-                            Label(settings.provider.modelLabel(model), systemImage: "checkmark")
-                        } else {
-                            Text(settings.provider.modelLabel(model))
-                        }
-                    }
-                }
-            } label: {
-                Label("Modelo: \(settings.model(for: settings.provider))", systemImage: "slider.horizontal.3")
             }
         } label: {
             HStack(spacing: 5) {
@@ -377,8 +380,119 @@ struct ContentView: View {
             }
             .fixedSize(horizontal: true, vertical: false)
         }
+        .contextMenu {
+            Section("Modelos de \(settings.provider.displayName)") {
+                ForEach(settings.provider.suggestedModels, id: \.self) { model in
+                    Button {
+                        settings.autoModeEnabled = false
+                        settings.setModel(model, for: settings.provider)
+                    } label: {
+                        if settings.model(for: settings.provider) == model {
+                            Label(settings.provider.modelLabel(model), systemImage: "checkmark")
+                        } else {
+                            Text(settings.provider.modelLabel(model))
+                        }
+                    }
+                }
+            }
+        }
         .animation(.easeInOut(duration: 0.25), value: settings.provider)
         .accessibilityLabel("Elegir proveedor y modelo")
+    }
+
+    private var activeContextModelID: String {
+        if settings.autoModeEnabled, let last = chat.lastUsedModel, !last.trimmed.isEmpty {
+            return last
+        }
+        return settings.model(for: settings.provider)
+    }
+
+    /// Botón «Automático» para enrutar cada mensaje al modelo ideal.
+    private var autoModeButton: some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                settings.autoModeEnabled.toggle()
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "wand.and.stars")
+                    .font(.system(size: 10, weight: .semibold))
+                Text("Automático")
+                    .font(.caption2.weight(.semibold))
+            }
+            .foregroundStyle(settings.autoModeEnabled ? settings.provider.buttonForeground : .secondary)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .background(
+                settings.autoModeEnabled ? settings.provider.accentColor : Color.primary.opacity(0.08),
+                in: Capsule()
+            )
+            .fixedSize(horizontal: true, vertical: false)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Modo Automático")
+    }
+
+    /// Indicador circular de contexto consumido (anillo) con popover detallado y alerta ≥95%.
+    private var contextRingButton: some View {
+        let modelID = activeContextModelID
+        let maxTokens = max(1, AIProvider.maxContext(for: modelID))
+        let used = chat.usedContextTokens
+        let ratio = min(1.0, Double(used) / Double(maxTokens))
+        let percent = Int((ratio * 100).rounded())
+        let ringColor: Color = ratio >= 0.90 ? .red : (ratio >= 0.70 ? .orange : .green)
+        let isNearFull = ratio >= 0.95
+
+        return Button {
+            showContextPopover.toggle()
+        } label: {
+            ZStack {
+                Circle()
+                    .stroke(Color.primary.opacity(0.14), lineWidth: 3)
+                Circle()
+                    .trim(from: 0, to: max(0.03, ratio))
+                    .stroke(ringColor, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                if isNearFull {
+                    Image(systemName: "exclamationmark")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.red)
+                }
+            }
+            .frame(width: 24, height: 24)
+            .padding(4)
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Uso de contexto: \(percent)%")
+        .popover(isPresented: $showContextPopover, attachmentAnchor: .rect(.bounds), arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Circle().fill(ringColor).frame(width: 8, height: 8)
+                    Text(AIProvider.displayModelName(modelID))
+                        .font(.subheadline.weight(.semibold))
+                }
+                Text("\(used.formatted()) / \(maxTokens.formatted()) tokens (\(percent)%)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.primary)
+                Text("Máximo del modelo: \(maxTokens.formatted()) tokens")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                if isNearFull {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.red)
+                        Text("Contexto lleno. Abre un chat nuevo para continuar sin perder calidad.")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.red)
+                    }
+                    .padding(.top, 2)
+                }
+            }
+            .padding(14)
+            .frame(minWidth: 230, maxWidth: 270, alignment: .leading)
+            .presentationCompactAdaptation(.popover)
+        }
     }
 
     // MARK: Mensajes
@@ -554,10 +668,12 @@ struct ContentView: View {
                     .padding(.top, 6)
                     .padding(.bottom, 2)
 
-                HStack(alignment: .center, spacing: 8) {
+                HStack(alignment: .center, spacing: 6) {
                     attachMenu
                     fileButton
                     modelMenu
+                    autoModeButton
+                    contextRingButton
 
                     if settings.canUseRemoteRunner {
                         Button {
