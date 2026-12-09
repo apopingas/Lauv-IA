@@ -713,6 +713,12 @@ struct AIService: Sendable {
                 )
                 guard !toolCalls.isEmpty else { return }
 
+                if !emittedAnyText {
+                    emittedAnyText = true
+                    onText("Okei, ya lo reviso y te digo qué veo.\n\n")
+                    try? await Task.sleep(nanoseconds: 450_000_000)
+                }
+
                 let serializedCalls: [[String: Any]] = toolCalls.map { call in
                     [
                         "id": call.id,
@@ -807,6 +813,12 @@ struct AIService: Sendable {
                     onSources: onSources
                 )
                 guard !toolCalls.isEmpty else { return }
+
+                if !emittedAnyText {
+                    emittedAnyText = true
+                    onText("Okei, ya lo reviso y te digo qué veo.\n\n")
+                    try? await Task.sleep(nanoseconds: 450_000_000)
+                }
 
                 var modelParts: [[String: Any]] = []
                 if !roundText.trimmed.isEmpty {

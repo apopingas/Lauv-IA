@@ -440,7 +440,22 @@ final class ChatViewModel: ObservableObject {
         isLoading = true
         let startedAt = Date()
 
+        let timerTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard !Task.isCancelled, let self, self.runID == myRun, self.isLoading else { break }
+                let secs = max(1, Int(Date().timeIntervalSince(startedAt)))
+                if let idx = self.messages.lastIndex(where: { $0.id == replyID }) {
+                    self.messages[idx].thinkingSeconds = secs
+                    if let tIdx = self.messages[idx].steps.lastIndex(where: { !$0.isDone && $0.kind == .thinking }) {
+                        self.messages[idx].steps[tIdx].title = "Pensando (\(secs)s)…"
+                    }
+                }
+            }
+        }
+
         task = Task { [weak self] in
+            defer { timerTask.cancel() }
             do {
                 // Descarga previa de páginas web (los enlaces de YouTube se envían tal cual a Orion).
                 var context = MessageContext.empty
