@@ -582,62 +582,106 @@ final class ChatViewModel: ObservableObject {
                     }
                     self.activeRunnerSessionId = nil
                 } else {
-                    let stream = AIService.shared.stream(
-                        history: history,
-                        config: config,
-                        context: context,
-                        credentials: credentials,
-                        onThinking: { [weak self] thought in
-                            Task { @MainActor in
-                                guard let self, self.runID == myRun else { return }
-                                self.appendThinking(thought, startedAt: startedAt, to: replyID)
-                            }
-                        },
-                        onSources: { [weak self] incoming in
-                            Task { @MainActor in
-                                guard let self, self.runID == myRun else { return }
-                                self.appendSources(incoming, to: replyID)
-                            }
-                        },
-                        onStep: { [weak self] kind, title, isDone in
-                            Task { @MainActor in
-                                guard let self, self.runID == myRun else { return }
-                                self.updateToolStep(kind, title: title, isDone: isDone, on: replyID)
-                            }
-                        },
-                        onArtifact: { [weak self] artifact in
-                            Task { @MainActor in
-                                guard let self, self.runID == myRun else { return }
-                                if let idx = self.messages.lastIndex(where: { $0.id == replyID }) {
-                                    self.messages[idx].artifacts.append(artifact)
-                                }
-                            }
-                        },
-                        onFile: { [weak self] file in
-                            Task { @MainActor in
-                                guard let self, self.runID == myRun else { return }
-                                if let idx = self.messages.lastIndex(where: { $0.id == replyID }) {
-                                    self.messages[idx].generatedFiles.append(file)
-                                }
-                            }
-                        },
-                        onUsage: { [weak self] totalTokens in
-                            Task { @MainActor in
-                                guard let self, self.runID == myRun else { return }
-                                self.usedContextTokens = totalTokens
-                            }
-                        }
-                    )
-                    for try await delta in stream {
+                    let candidates = Self.buildFallbackConfigs(primary: config, settings: settings)
+                    var usedConfig = config
+                    var lastFailure: Error?
+
+                    for (attempt, candidate) in candidates.enumerated() {
+                        try Task.checkCancellation()
                         guard let self, self.runID == myRun else { return }
-                        if !receivedFirstChunk {
-                            receivedFirstChunk = true
-                            Haptics.firstChunk()
-                            self.markThinkingDone(startedAt: startedAt, on: replyID)
-                            self.upsertStep(.writing, title: "Escribiendo respuesta…", isDone: false, on: replyID)
+
+                        if attempt > 0 {
+                            usedConfig = candidate
+                            self.lastUsedModel = candidate.model
+                            if let idx = self.messages.lastIndex(where: { $0.id == replyID }) {
+                                self.messages[idx].respondedModel = candidate.model
+                                self.messages[idx].routedProvider = candidate.provider.rawValue
+                            }
+                            self.upsertStep(
+                                .thinking,
+                                title: "Cambiando a \(AIProvider.displayModelName(candidate.model))…",
+                                isDone: false,
+                                on: replyID
+                            )
                         }
-                        self.append(delta, to: replyID)
+
+                        do {
+                            let stream = AIService.shared.stream(
+                                history: history,
+                                config: candidate,
+                                context: context,
+                                credentials: credentials,
+                                onThinking: { [weak self] thought in
+                                    Task { @MainActor in
+                                        guard let self, self.runID == myRun else { return }
+                                        self.appendThinking(thought, startedAt: startedAt, to: replyID)
+                                    }
+                                },
+                                onSources: { [weak self] incoming in
+                                    Task { @MainActor in
+                                        guard let self, self.runID == myRun else { return }
+                                        self.appendSources(incoming, to: replyID)
+                                    }
+                                },
+                                onStep: { [weak self] kind, title, isDone in
+                                    Task { @MainActor in
+                                        guard let self, self.runID == myRun else { return }
+                                        self.updateToolStep(kind, title: title, isDone: isDone, on: replyID)
+                                    }
+                                },
+                                onArtifact: { [weak self] artifact in
+                                    Task { @MainActor in
+                                        guard let self, self.runID == myRun else { return }
+                                        if let idx = self.messages.lastIndex(where: { $0.id == replyID }) {
+                                            self.messages[idx].artifacts.append(artifact)
+                                        }
+                                    }
+                                },
+                                onFile: { [weak self] file in
+                                    Task { @MainActor in
+                                        guard let self, self.runID == myRun else { return }
+                                        if let idx = self.messages.lastIndex(where: { $0.id == replyID }) {
+                                            self.messages[idx].generatedFiles.append(file)
+                                        }
+                                    }
+                                },
+                                onUsage: { [weak self] totalTokens in
+                                    Task { @MainActor in
+                                        guard let self, self.runID == myRun else { return }
+                                        self.usedContextTokens = totalTokens
+                                    }
+                                }
+                            )
+                            for try await delta in stream {
+                                guard let self, self.runID == myRun else { return }
+                                if !receivedFirstChunk {
+                                    receivedFirstChunk = true
+                                    Haptics.firstChunk()
+                                    self.markThinkingDone(startedAt: startedAt, on: replyID)
+                                    self.upsertStep(.writing, title: "Escribiendo respuesta…", isDone: false, on: replyID)
+                                }
+                                self.append(delta, to: replyID)
+                            }
+                            lastFailure = nil
+                            break
+                        } catch is CancellationError {
+                            throw CancellationError()
+                        } catch {
+                            lastFailure = error
+                            if receivedFirstChunk || !Self.shouldFailover(error) {
+                                throw error
+                            }
+                            // Si no se emitió texto y el error es recuperable, prueba el siguiente modelo/proveedor automáticamente.
+                            continue
+                        }
                     }
+
+                    if let lastFailure, !receivedFirstChunk {
+                        throw lastFailure
+                    }
+                    guard let self, self.runID == myRun else { return }
+                    self.finish(replyID: replyID, error: nil, config: usedConfig)
+                    return
                 }
                 guard let self, self.runID == myRun else { return }
                 self.finish(replyID: replyID, error: nil, config: config)
@@ -648,6 +692,52 @@ final class ChatViewModel: ObservableObject {
                 self.finish(replyID: replyID, error: error, config: config)
             }
         }
+    }
+
+    private static func shouldFailover(_ error: Error) -> Bool {
+        if let ai = error as? AIError {
+            switch ai {
+            case .rateLimited, .noCredits, .modelNotFound, .unavailable, .server,
+                 .provider, .badRequest, .emptyResponse, .tooLarge, .invalidKey, .missingKey:
+                return true
+            case .blocked, .noImage, .invalidURL, .network:
+                return false
+            }
+        }
+        return true
+    }
+
+    /// Construye la lista ordenada de modelos/proveedores de respaldo con clave configurada.
+    /// 1) Modelo elegido, 2) otros modelos del mismo proveedor, 3) otros proveedores configurados.
+    private static func buildFallbackConfigs(primary: AIConfig, settings: SettingsStore) -> [AIConfig] {
+        var result: [AIConfig] = [primary]
+        var seen = Set<String>(["\(primary.provider.rawValue)::\(primary.model)"])
+
+        func appendIfAvailable(_ provider: AIProvider, model: String) {
+            let key = settings.key(for: provider).trimmed
+            guard !key.isEmpty else { return }
+            let token = "\(provider.rawValue)::\(model)"
+            guard seen.insert(token).inserted else { return }
+            var cfg = settings.makeConfig(for: provider)
+            cfg.model = model
+            result.append(cfg)
+        }
+
+        // Otros modelos activos del mismo proveedor
+        for model in primary.provider.suggestedModels {
+            appendIfAvailable(primary.provider, model: model)
+        }
+
+        // Otros proveedores configurados (priorizando Orion -> NVIDIA -> Groq)
+        let otherProviders: [AIProvider] = [.gemini, .nvidia, .groq].filter { $0 != primary.provider }
+        for provider in otherProviders {
+            appendIfAvailable(provider, model: settings.model(for: provider))
+            for model in provider.suggestedModels.prefix(2) {
+                appendIfAvailable(provider, model: model)
+            }
+        }
+
+        return Array(result.prefix(6))
     }
 
     /// Enrutador del modo «Automático»: elige el modelo ideal según el tipo de mensaje y las claves configuradas.
