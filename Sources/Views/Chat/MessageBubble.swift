@@ -440,10 +440,18 @@ struct AgentActivityView: View {
         return ""
     }
 
+    /// El timeline se muestra expandido MIENTRAS trabaja (estilo agente real) y
+    /// colapsado en una línea «Usó …» cuando la respuesta ya terminó.
+    private var showsTimeline: Bool { isStreaming || expanded }
+
+    private var timelineSteps: [AgentStep] {
+        steps.filter { $0.kind != .thinking }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            // Línea compacta estilo «Usó Pensamiento (4s), Búsqueda web ›»
-            if !summaryTitle.isEmpty {
+            // Línea compacta estilo «Usó Pensamiento (4s), Búsqueda web ›» (solo al terminar)
+            if !isStreaming && !summaryTitle.isEmpty {
                 Button {
                     withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
                         expanded.toggle()
@@ -484,46 +492,62 @@ struct AgentActivityView: View {
                 .onAppear { pulse = true }
             }
 
-            // Vista previa en vivo del razonamiento (mientras razona) o contenido expandido completo
-            if (isStreaming && activeStep?.kind == .thinking && hasThinking) || expanded {
-                VStack(alignment: .leading, spacing: 8) {
-                    if expanded && !completedSteps.isEmpty {
-                        VStack(alignment: .leading, spacing: 6) {
-                            ForEach(completedSteps) { step in
-                                VStack(alignment: .leading, spacing: 3) {
-                                    HStack(spacing: 6) {
-                                        Image(systemName: icon(for: step.kind))
-                                            .font(.caption2)
-                                            .foregroundStyle(accent)
-                                            .frame(width: 14)
-                                        Text(step.title)
-                                            .font(.caption.weight(.medium))
-                                            .foregroundStyle(.secondary)
-                                        if let exitCode = step.exitCode {
-                                            Text("exit \(exitCode)")
-                                                .font(.caption2.monospaced())
-                                                .foregroundStyle(exitCode == 0 ? .green : .red)
-                                        }
-                                    }
-                                    if let cmd = step.command, !cmd.trimmed.isEmpty {
-                                        Text("$ \(cmd)")
-                                            .font(.caption2.monospaced())
-                                            .foregroundStyle(.primary.opacity(0.8))
-                                            .padding(.leading, 20)
-                                    }
-                                    if let detail = step.detail, !detail.trimmed.isEmpty {
-                                        Text(detail)
-                                            .font(.caption2.monospaced())
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(6)
-                                            .padding(.leading, 20)
-                                    }
+            // Timeline en vivo: narrativa intercalada + pasos con ✓ y duración.
+            // Se ve expandido mientras trabaja; al terminar se colapsa en «Usó …».
+            if showsTimeline {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(timelineSteps) { step in
+                        VStack(alignment: .leading, spacing: 4) {
+                            if let narrative = step.narrative, !narrative.trimmed.isEmpty {
+                                Text(narrative.trimmed)
+                                    .font(.system(size: 15))
+                                    .foregroundStyle(.primary.opacity(0.92))
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            HStack(spacing: 6) {
+                                if step.isDone {
+                                    Image(systemName: "checkmark")
+                                        .font(.caption2.weight(.bold))
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 14)
+                                } else {
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                        .tint(accent)
+                                        .frame(width: 14)
                                 }
+                                Text(step.title)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                if let label = step.durationLabel {
+                                    Text(label)
+                                        .font(.caption.monospaced())
+                                        .foregroundStyle(.secondary.opacity(0.75))
+                                }
+                                if let exitCode = step.exitCode {
+                                    Text("exit \(exitCode)")
+                                        .font(.caption2.monospaced())
+                                        .foregroundStyle(exitCode == 0 ? .green : .red)
+                                }
+                            }
+                            if let cmd = step.command, !cmd.trimmed.isEmpty {
+                                Text("$ \(cmd)")
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.primary.opacity(0.8))
+                                    .padding(.leading, 20)
+                            }
+                            if let detail = step.detail, !detail.trimmed.isEmpty {
+                                Text(detail)
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(6)
+                                    .padding(.leading, 20)
                             }
                         }
                     }
 
-                    if hasThinking {
+                    if (isStreaming && activeStep?.kind == .thinking && hasThinking) || (expanded && hasThinking) {
                         Text(thinking.trimmed)
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -532,7 +556,7 @@ struct AgentActivityView: View {
                     }
                 }
                 .padding(.leading, 10)
-                .padding(.vertical, 6)
+                .padding(.vertical, 4)
                 .overlay(alignment: .leading) {
                     RoundedRectangle(cornerRadius: 2, style: .continuous)
                         .fill(accent.opacity(0.6))

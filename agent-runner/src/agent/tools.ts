@@ -17,6 +17,14 @@ export interface RunnerCredentials {
   driveToken?: string;
 }
 
+/** Contexto comprobado que reciben las tools que lo necesitan (subagentes). */
+export interface ToolContext {
+  providerConfig?: unknown;
+  signal?: AbortSignal;
+  depth?: number;
+  onEvent?: (type: string, data: Record<string, unknown>) => void;
+}
+
 export interface ToolExecutionOutcome {
   stepKind: "workspace" | "command" | "read_file" | "edit_file" | "github" | "drive";
   title: string;
@@ -184,6 +192,31 @@ export const AGENT_TOOLS: ToolDefinition[] = [
     }
   },
   {
+    name: "search_files",
+    description: "Busca texto literal (sin distinguir mayúsculas) en archivos de texto del workspace, como `rg`/`grep`: devuelve ruta, línea y fragmento. Úsala para localizar definiciones/usos antes de leer archivos enteros.",
+    parameters: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Texto literal a buscar." },
+        subpath: { type: "string", description: "Subcarpeta donde buscar (opcional)." }
+      },
+      required: ["query"]
+    }
+  },
+  {
+    name: "spawn_subagent",
+    description: "Lanza un subagente aislado (mismo workspace, contexto limpio y límite de iteraciones propio) para una subtarea acotada: explorar, revisar archivos, o ejecutar/verificar algo concreto. Devuelve solo el resumen final, sin contaminar el contexto principal. Úsalo para tareas paralelas o de solo lectura; no lo uses para la tarea principal.",
+    parameters: {
+      type: "object",
+      properties: {
+        task: { type: "string", description: "Instrucción completa y autocontenida para el subagente." },
+        agent_type: { type: "string", description: "Tipo: 'explore' (solo lectura/búsqueda) o 'general' (puede editar y ejecutar). Por defecto 'general'." },
+        max_iterations: { type: "integer", description: "Límite de iteraciones del subagente (opcional, por defecto 8, máx. 15)." }
+      },
+      required: ["task"]
+    }
+  },
+  {
     name: "github_create_pr",
     description: "Crea un Pull Request en GitHub.",
     parameters: {
@@ -213,6 +246,10 @@ export function previewToolStep(name: string, args: Record<string, unknown>): {
       return { stepKind: "workspace", title: "Listando archivos del workspace" };
     case "extract_zip":
       return { stepKind: "workspace", title: `Descomprimiendo ${String(args.zip_path ?? "archivo.zip")}` };
+    case "search_files":
+      return { stepKind: "workspace", title: `Buscando «${String(args.query ?? "")}»…` };
+    case "spawn_subagent":
+      return { stepKind: "command", title: `Subagente: ${String(args.task ?? "").slice(0, 60)}…` };
     case "run_command":
       return { stepKind: "command", title: "Ran a command", command: String(args.command ?? "") };
     case "read_file":
@@ -238,7 +275,8 @@ export async function executeToolCall(
   name: string,
   args: Record<string, unknown>,
   workspace: SessionWorkspace,
-  credentials: RunnerCredentials
+  credentials: RunnerCredentials,
+  ctx?: ToolContext
 ): Promise<ToolExecutionOutcome> {
   try {
     switch (name) {
@@ -300,6 +338,57 @@ export async function executeToolCall(
           detail: `Archivo parcheado (${res.lines} líneas)`,
           output: JSON.stringify(res),
           editedFilePath: filePath
+        };
+      }
+
+      case "search_files": {
+        const query = String(args.query ?? "");
+        const subpath = String(args.subpath ?? "");
+        const hits = workspace.searchFiles(query, subpath);
+        return {
+          stepKind: "workspace",
+          title: `Buscó «${query}» (${hits.length} coincidencias)`,
+          detail: hits.slice(0, 25).map((h) => `${h.path}:${h.line} ${h.text}`).join("\n"),
+          output: JSON.stringify(hits)
+        };
+      }
+
+      case "spawn_subagent": {
+        const task = String(args.task ?? "").trim();
+        if (!task) throw new Error("spawn_subagent requiere `task`.");
+        const agentType = String(args.agent_type ?? "general").toLowerCase() === "explore" ? "explore" : "general";
+        const maxIter = Math.min(15, Math.max(1, Number(args.max_iterations ?? 8) || 8));
+        const depth = ctx?.depth ?? 0;
+        if (depth >= 1) {
+          return {
+            stepKind: "command",
+            title: "Subagente denegado (profundidad máxima)",
+            output: JSON.stringify({ error: "Los subagentes no pueden lanzar otros subagentes (profundidad máxima 1)." })
+          };
+        }
+        if (!ctx?.providerConfig) {
+          throw new Error("spawn_subagent no disponible en este contexto.");
+        }
+        ctx.onEvent?.("subagent_start", { task: task.slice(0, 120), agent_type: agentType });
+        // Importación diferida para evitar ciclo loop <-> tools.
+        const { runSubLoop } = await import("./loop.js");
+        const sub = await runSubLoop({
+          task,
+          agentType,
+          workspace,
+          credentials,
+          providerConfig: ctx.providerConfig as never,
+          signal: ctx.signal,
+          maxIterations: maxIter,
+          depth: depth + 1,
+          onEvent: ctx.onEvent
+        });
+        ctx.onEvent?.("subagent_done", { task: task.slice(0, 120), agent_type: agentType, summary_chars: sub.summary.length });
+        return {
+          stepKind: "command",
+          title: `Subagente (${agentType}) terminó`,
+          detail: sub.summary.slice(0, 1500),
+          output: JSON.stringify({ summary: sub.summary, iterations: sub.iterations, edited_files: sub.editedFiles })
         };
       }
 

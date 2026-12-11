@@ -46,8 +46,17 @@ final class LocalMemoryRAG {
             guard !fullText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
 
             var score = 0.0
-            if let qVec = queryVec, let cVec = embedding?.vector(for: String(fullText.prefix(600))) {
-                score += cosineSimilarity(qVec, cVec) * 0.7
+            // Vector sobre título + primeros mensajes + últimos mensajes (antes solo los
+            // primeros 600 caracteres: los chats largos quedaban mal representados).
+            if let qVec = queryVec {
+                var samples: [String] = []
+                samples.append(conv.title)
+                samples.append(contentsOf: msgs.prefix(3).map(\.text))
+                samples.append(contentsOf: msgs.suffix(3).map(\.text))
+                let sampleText = samples.joined(separator: "\n")
+                if let cVec = embedding?.vector(for: String(sampleText.prefix(2_500))) {
+                    score += cosineSimilarity(qVec, cVec) * 0.7
+                }
             }
 
             let lower = fullText.lowercased()

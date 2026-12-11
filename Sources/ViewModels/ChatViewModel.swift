@@ -36,6 +36,10 @@ final class ChatViewModel: ObservableObject {
     private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     private var activeRunnerURL = ""
     private var activeRunnerToken = ""
+    /// Sesión persistente del runner por conversación (mismo workspace/historial en el servidor).
+    private var runnerSessionByChat: [UUID: String] = [:]
+    /// Sesión de runner del chat activo (restaurada al abrir la conversación).
+    private(set) var runnerSessionId: String? { runnerSessionByChat[currentID ?? UUID()] }
 
     // MARK: Conexión con SwiftData
 
@@ -451,6 +455,20 @@ final class ChatViewModel: ObservableObject {
         lastUsedModel = config.model
         let links = (config.provider == .gemini) ? LinkParser.links(in: lastUser?.text ?? "") : []
 
+        // Adjuntos .zip de ESTE mensaje: viajan en binario al runner (el texto no los cubre).
+        // El runner los escribe en su workspace y los descomprime automáticamente.
+        let zipBinaries: [[String: Any]] = (lastUser?.files ?? [])
+            .filter { $0.kind == .zip }
+            .compactMap { file -> [String: Any]? in
+                if let data = file.data, !data.isEmpty {
+                    return ["path": file.name, "base64": data.base64EncodedString()]
+                }
+                if let data = try? WorkspaceManager.readData(at: file.name) {
+                    return ["path": file.name, "base64": data.base64EncodedString()]
+                }
+                return nil
+            }
+
         var initialSteps: [AgentStep] = []
         let attachmentCount = (lastUser?.files.count ?? 0) + (lastUser?.images.count ?? 0)
         if attachmentCount > 0 {
@@ -509,6 +527,20 @@ final class ChatViewModel: ObservableObject {
             do {
                 // Descarga previa de páginas web (los enlaces de YouTube se envían tal cual a Orion).
                 var context = MessageContext.empty
+                // Memoria automática: recupera chats anteriores relevantes a ESTE mensaje y los
+                // antepone como contexto (antes la RAG solo se usaba si el modelo pedía la tool).
+                if let query = lastUser?.text, query.trimmed.count >= 4 {
+                    let hits = LocalMemoryRAG.shared.searchSessions(query: query, currentSessionID: currentID, limit: 3)
+                    if !hits.isEmpty {
+                        var lines = ["Memoria de conversaciones anteriores que pueden ser relevantes (úsala solo si ayuda; no la menciones si no aporta):"]
+                        for hit in hits {
+                            let title = (hit["title"] as? String) ?? "Chat anterior"
+                            let snippet = (hit["snippet"] as? String) ?? ""
+                            lines.append("- \(title): \(snippet)")
+                        }
+                        context.memoryBlock = lines.joined(separator: "\n")
+                    }
+                }
                 if !links.isEmpty {
                     context = await WebContentLoader.load(links: links)
                     guard let self, self.runID == myRun else { return }
@@ -526,41 +558,69 @@ final class ChatViewModel: ObservableObject {
                     self.activeRunnerURL = runnerURL
                     self.activeRunnerToken = runnerToken
 
-                    let session = try await RunnerClient.shared.startSession(
-                        runnerURL: runnerURL,
-                        runnerToken: runnerToken,
-                        prompt: lastUser?.text ?? "",
-                        systemPrompt: config.systemPrompt,
-                        provider: config.provider,
-                        apiKey: config.apiKey,
-                        model: config.model,
-                        credentials: credentials
-                    )
+                    // Si este chat ya tiene sesión de runner, continúa en ella (mismo workspace
+                    // e historial en el servidor); si no, crea una nueva sembrada con el
+                    // historial reciente y los archivos del workspace local del iPhone.
+                    let sessionId: String
+                    if let existing = self.runnerSessionByChat[currentID ?? UUID()] {
+                        try await RunnerClient.shared.sendMessage(
+                            runnerURL: runnerURL,
+                            runnerToken: runnerToken,
+                            sessionId: existing,
+                            prompt: lastUser?.text ?? "",
+                            systemPrompt: config.systemPrompt,
+                            provider: config.provider,
+                            apiKey: config.apiKey,
+                            model: config.model,
+                            credentials: credentials,
+                            binaries: zipBinaries
+                        )
+                        sessionId = existing
+                    } else {
+                        let seedHistory: [[String: Any]] = Array(history.dropLast()).suffix(20).map { msg in
+                            ["role": msg.role.rawValue, "content": String(msg.text.prefix(8_000))]
+                        }
+                        let session = try await RunnerClient.shared.startSession(
+                            runnerURL: runnerURL,
+                            runnerToken: runnerToken,
+                            prompt: lastUser?.text ?? "",
+                            systemPrompt: config.systemPrompt,
+                            provider: config.provider,
+                            apiKey: config.apiKey,
+                            model: config.model,
+                            credentials: credentials,
+                            history: seedHistory,
+                            binaries: zipBinaries
+                        )
+                        sessionId = session.sessionId
+                        if let cid = self.currentID { self.runnerSessionByChat[cid] = sessionId }
+                    }
                     guard self.runID == myRun else { return }
-                    self.activeRunnerSessionId = session.sessionId
-                    self.completeStep(.thinking, title: "Conectado al Runner (\(session.sessionId))", on: replyID)
+                    self.activeRunnerSessionId = sessionId
+                    self.completeStep(.thinking, title: "Conectado al Runner (\(sessionId))", on: replyID)
 
                     for try await event in RunnerClient.shared.streamEvents(
                         runnerURL: runnerURL,
                         runnerToken: runnerToken,
-                        sessionId: session.sessionId
+                        sessionId: sessionId
                     ) {
                         guard self.runID == myRun else { break }
                         switch event {
-                        case .stepStart(_, let kind, let title, let command):
+                        case .stepStart(_, let kind, let title, let command, let narrative):
                             if let idx = self.messages.lastIndex(where: { $0.id == replyID }) {
-                                self.messages[idx].steps.append(AgentStep(kind: kind, title: title, command: command, isDone: false))
+                                self.messages[idx].steps.append(AgentStep(kind: kind, title: title, command: command, isDone: false, narrative: narrative))
                             }
-                        case .stepDone(_, let kind, let title, let command, let exitCode, let detail):
+                        case .stepDone(_, let kind, let title, let command, let exitCode, let detail, let durationMs):
                             if let idx = self.messages.lastIndex(where: { $0.id == replyID }) {
                                 if let activeIdx = self.messages[idx].steps.lastIndex(where: { !$0.isDone && $0.kind == kind }) {
                                     self.messages[idx].steps[activeIdx].title = title
                                     self.messages[idx].steps[activeIdx].command = command
                                     self.messages[idx].steps[activeIdx].exitCode = exitCode
                                     self.messages[idx].steps[activeIdx].detail = detail
+                                    self.messages[idx].steps[activeIdx].durationMs = durationMs
                                     self.messages[idx].steps[activeIdx].isDone = true
                                 } else {
-                                    self.messages[idx].steps.append(AgentStep(kind: kind, title: title, detail: detail, command: command, exitCode: exitCode, isDone: true))
+                                    self.messages[idx].steps.append(AgentStep(kind: kind, title: title, detail: detail, command: command, exitCode: exitCode, isDone: true, durationMs: durationMs))
                                 }
                             }
                         case .thinking(let thought):
@@ -574,6 +634,8 @@ final class ChatViewModel: ObservableObject {
                             self.append(chunk + "\n\n", to: replyID)
                         case .queuedApplied(let q):
                             self.upsertStep(.thinking, title: "Aplicando cola: \(q)", isDone: true, on: replyID)
+                        case .subagent(let label):
+                            self.upsertStep(.command, title: label, isDone: label.hasPrefix("Subagente terminó"), on: replyID)
                         case .done:
                             break
                         case .error(let msg):
@@ -623,10 +685,10 @@ final class ChatViewModel: ObservableObject {
                                         self.appendSources(incoming, to: replyID)
                                     }
                                 },
-                                onStep: { [weak self] kind, title, isDone in
+                                onStep: { [weak self] kind, title, isDone, durationMs, narrative in
                                     Task { @MainActor in
                                         guard let self, self.runID == myRun else { return }
-                                        self.updateToolStep(kind, title: title, isDone: isDone, on: replyID)
+                                        self.updateToolStep(kind, title: title, isDone: isDone, durationMs: durationMs, narrative: narrative, on: replyID)
                                     }
                                 },
                                 onArtifact: { [weak self] artifact in
@@ -836,15 +898,42 @@ final class ChatViewModel: ObservableObject {
         upsertStep(kind, title: title, isDone: true, on: id)
     }
 
-    private func updateToolStep(_ kind: AgentStep.Kind, title: String, isDone: Bool, on id: UUID) {
+    private func updateToolStep(_ kind: AgentStep.Kind, title: String, isDone: Bool, durationMs: Int? = nil, narrative: String? = nil, on id: UUID) {
         guard let index = messages.lastIndex(where: { $0.id == id }) else { return }
         // Quita cualquier estado transitorio de escritura/conexión mientras ejecuta una herramienta.
         messages[index].steps.removeAll { !$0.isDone && ($0.kind == .writing || $0.kind == .thinking) }
         if isDone, let activeIndex = messages[index].steps.lastIndex(where: { !$0.isDone && $0.kind == kind }) {
             messages[index].steps[activeIndex].title = title
             messages[index].steps[activeIndex].isDone = true
+            if let durationMs { messages[index].steps[activeIndex].durationMs = durationMs }
+            if let narrative, !narrative.trimmed.isEmpty, messages[index].steps[activeIndex].narrative == nil {
+                messages[index].steps[activeIndex].narrative = narrative
+            }
+        } else if !isDone {
+            // Paso "Trabajando…" en vivo (narrativa parcial antes de conocer la tool):
+            // se actualiza en sitio y la primera tool real lo adopta en vez de duplicarlo.
+            if let wi = messages[index].steps.lastIndex(where: { !$0.isDone && $0.title == "Trabajando…" }) {
+                if title == "Trabajando…" {
+                    if let narrative, !narrative.trimmed.isEmpty {
+                        messages[index].steps[wi].narrative = narrative
+                    }
+                    return
+                }
+                let carried = narrative ?? messages[index].steps[wi].narrative
+                messages[index].steps.remove(at: wi)
+                messages[index].steps.append(AgentStep(kind: kind, title: title, command: nil, isDone: false, narrative: carried))
+                return
+            }
+            // Misma tool en curso: actualizar narrativa en vez de apilar duplicados.
+            if let ai = messages[index].steps.lastIndex(where: { !$0.isDone && $0.kind == kind && $0.title == title }) {
+                if let narrative, !narrative.trimmed.isEmpty {
+                    messages[index].steps[ai].narrative = narrative
+                }
+                return
+            }
+            messages[index].steps.append(AgentStep(kind: kind, title: title, isDone: isDone, durationMs: durationMs, narrative: narrative))
         } else {
-            messages[index].steps.append(AgentStep(kind: kind, title: title, isDone: isDone))
+            messages[index].steps.append(AgentStep(kind: kind, title: title, isDone: isDone, durationMs: durationMs, narrative: narrative))
         }
     }
 

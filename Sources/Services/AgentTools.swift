@@ -169,20 +169,41 @@ enum AgentToolRegistry {
         ),
         Spec(
             name: "workspace_read",
-            description: "Lee el contenido de texto de un archivo dentro del workspace local.",
+            description: "Lee un archivo de texto del workspace local CON numeración de líneas y por rangos (start_line/end_line opcionales) para no saturar el contexto en archivos grandes.",
             properties: [
-                "path": ["type": "string", "description": "Ruta relativa del archivo en el workspace."]
+                "path": ["type": "string", "description": "Ruta relativa del archivo en el workspace."],
+                "start_line": ["type": "integer", "description": "Línea inicial (1-indexada, opcional)."],
+                "end_line": ["type": "integer", "description": "Línea final (opcional)."]
             ],
             required: ["path"]
         ),
         Spec(
             name: "workspace_write",
-            description: "Crea o modifica un archivo de texto dentro del workspace local.",
+            description: "Crea o sobrescribe un archivo de texto completo en el workspace local. Para cambios pequeños prefiere `workspace_patch`.",
             properties: [
                 "path": ["type": "string", "description": "Ruta relativa del archivo en el workspace."],
                 "content": ["type": "string", "description": "Contenido completo del archivo."]
             ],
             required: ["path", "content"]
+        ),
+        Spec(
+            name: "workspace_patch",
+            description: "Reemplaza UN bloque exacto de texto dentro de un archivo existente del workspace (edición precisa sin reescribir todo el archivo). El bloque debe coincidir tal cual con el contenido leído con `workspace_read`.",
+            properties: [
+                "path": ["type": "string", "description": "Ruta relativa del archivo."],
+                "target_content": ["type": "string", "description": "Fragmento exacto actual a reemplazar."],
+                "replacement_content": ["type": "string", "description": "Nuevo fragmento de reemplazo."]
+            ],
+            required: ["path", "target_content", "replacement_content"]
+        ),
+        Spec(
+            name: "workspace_search",
+            description: "Busca texto literal (sin distinguir mayúsculas) en los archivos de texto del workspace local, como `rg`/`grep`: devuelve ruta, línea y fragmento. Úsala para encontrar dónde está definido/usado algo antes de leer archivos enteros.",
+            properties: [
+                "query": ["type": "string", "description": "Texto literal a buscar."],
+                "subpath": ["type": "string", "description": "Subcarpeta donde buscar (vacío = todo el workspace)."]
+            ],
+            required: ["query"]
         ),
         Spec(
             name: "workspace_zip",
@@ -571,6 +592,13 @@ enum AgentToolExecutor {
             let path = args["path"] as? String ?? "archivo"
             let file = (path as NSString).lastPathComponent
             return (.workspace, "Editando \(file)…")
+        case "workspace_patch":
+            let path = args["path"] as? String ?? "archivo"
+            let file = (path as NSString).lastPathComponent
+            return (.workspace, "Parcheando \(file)…")
+        case "workspace_search":
+            let q = args["query"] as? String ?? ""
+            return (.workspace, "Buscando «\(q)» en el workspace…")
         case "workspace_zip":
             let out = args["output_zip_path"] as? String ?? "archivo.zip"
             let file = (out as NSString).lastPathComponent
@@ -727,9 +755,11 @@ enum AgentToolExecutor {
 
             case "workspace_read":
                 let path = args["path"] as? String ?? ""
-                let text = try WorkspaceManager.readText(at: path)
+                let start = args["start_line"] as? Int
+                let end = args["end_line"] as? Int
+                let res = try WorkspaceManager.readTextRange(at: path, startLine: start, endLine: end)
                 let file = (path as NSString).lastPathComponent
-                return ToolExecutionResult(output: text, stepKind: .workspace, stepTitle: "Leyó \(file)")
+                return ToolExecutionResult(output: jsonString(res), stepKind: .workspace, stepTitle: "Leyó \(file)")
 
             case "workspace_write":
                 let path = args["path"] as? String ?? ""
@@ -740,6 +770,28 @@ enum AgentToolExecutor {
                     output: jsonString(["ok": true, "path": path]),
                     stepKind: .workspace,
                     stepTitle: "Editó \(file)"
+                )
+
+            case "workspace_patch":
+                let path = args["path"] as? String ?? ""
+                let target = args["target_content"] as? String ?? ""
+                let replacement = args["replacement_content"] as? String ?? ""
+                let res = try WorkspaceManager.patchText(at: path, target: target, replacement: replacement)
+                let file = (path as NSString).lastPathComponent
+                return ToolExecutionResult(
+                    output: jsonString(res),
+                    stepKind: .workspace,
+                    stepTitle: "Parcheó \(file)"
+                )
+
+            case "workspace_search":
+                let query = args["query"] as? String ?? ""
+                let subpath = args["subpath"] as? String ?? ""
+                let hits = try WorkspaceManager.search(query: query, subpath: subpath)
+                return ToolExecutionResult(
+                    output: jsonString(hits),
+                    stepKind: .workspace,
+                    stepTitle: "Buscó «\(query)» (\(hits.count) coincidencias)"
                 )
 
             case "workspace_zip":

@@ -64,12 +64,19 @@ struct Skill: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
+/// Clave única de persistencia de Skills. Todos los lectores (prompt, agente) deben usarla.
+enum SkillStorage {
+    static let key = "lauv.installedSkills"
+    /// Clave antigua que leían por error el prompt y el agente; se migra en `SkillStore.init`.
+    static let legacyKey = "lauv.skills"
+}
+
 /// Almacén persistente de Skills instalados (accesible desde Ajustes y desde el bucle de agente).
 @MainActor
 final class SkillStore: ObservableObject {
     static let shared = SkillStore()
 
-    private let storageKey = "lauv.installedSkills"
+    private let storageKey = SkillStorage.key
 
     @Published var skills: [Skill] = [] {
         didSet { save() }
@@ -79,6 +86,14 @@ final class SkillStore: ObservableObject {
         if let data = UserDefaults.standard.data(forKey: storageKey),
            let decoded = try? JSONDecoder().decode([Skill].self, from: data) {
             skills = decoded
+        } else if let data = UserDefaults.standard.data(forKey: SkillStorage.legacyKey),
+                  let decoded = try? JSONDecoder().decode([Skill].self, from: data) {
+            // Migración: antes se guardaba en una clave y se leía de otra.
+            skills = decoded
+            if let migrated = try? JSONEncoder().encode(decoded) {
+                UserDefaults.standard.set(migrated, forKey: storageKey)
+            }
+            UserDefaults.standard.removeObject(forKey: SkillStorage.legacyKey)
         } else {
             skills = []
         }

@@ -13,13 +13,19 @@ struct WebPage: Sendable {
 struct MessageContext: Sendable {
     var youtubeURLs: [String] = []
     var pages: [WebPage] = []
+    /// Memoria de chats anteriores recuperada con la RAG local (inyectada automáticamente).
+    var memoryBlock: String? = nil
 
     static let empty = MessageContext()
 
     /// Bloque de texto con las páginas web, que se antepone a la pregunta del usuario.
     var promptBlock: String? {
-        guard !pages.isEmpty else { return nil }
-        var blocks = ["Contexto extraído de las páginas web que mencionó el usuario. Úsalo para responder y nombra la fuente cuando ayude:"]
+        var blocks: [String] = []
+        if let memoryBlock, !memoryBlock.isEmpty {
+            blocks.append(memoryBlock)
+        }
+        guard !pages.isEmpty else { return blocks.isEmpty ? nil : blocks.joined(separator: "\n\n") }
+        blocks.append("Contexto extraído de las páginas web que mencionó el usuario. Úsalo para responder y nombra la fuente cuando ayude:")
         for page in pages {
             if let text = page.text {
                 var attributes = "url=\"\(page.url)\""

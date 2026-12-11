@@ -50,13 +50,77 @@ enum WorkspaceManager {
     }
 
     static func readText(at relativePath: String) throws -> String {
+        let text = try readTextRaw(at: relativePath)
+        return String(text.prefix(40_000))
+    }
+
+    /// Como `readText`, pero con numeración de líneas y ventana por rangos (igual que el runner).
+    static func readTextRange(at relativePath: String, startLine: Int? = nil, endLine: Int? = nil) throws -> [String: Any] {
+        let text = try readTextRaw(at: relativePath)
+        let lines = text.components(separatedBy: "\n")
+        let total = lines.count
+        let from = max(1, startLine ?? 1)
+        let to = min(total, endLine ?? min(total, from + 299))
+        let slice = from <= to ? Array(lines[(from - 1)..<to]) : []
+        let numbered = slice.enumerated().map { "\(from + $0.offset): \($0.element)" }.joined(separator: "\n")
+        return [
+            "path": relativePath,
+            "total_lines": total,
+            "start_line": from,
+            "end_line": to,
+            "content": String(numbered.prefix(40_000))
+        ]
+    }
+
+    private static func readTextRaw(at relativePath: String) throws -> String {
         let data = try readData(at: relativePath)
         guard !data.prefix(4096).contains(0),
               let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1)
         else {
             throw WorkspaceError.message("«\(relativePath)» es binario y no se puede leer como texto.")
         }
-        return String(text.prefix(40_000))
+        return text
+    }
+
+    /// Reemplaza UN bloque exacto de texto (como `patch_file` del runner).
+    @discardableResult
+    static func patchText(at relativePath: String, target: String, replacement: String) throws -> [String: Any] {
+        let current = try readTextRaw(at: relativePath)
+        guard !target.isEmpty, current.contains(target) else {
+            throw WorkspaceError.message("No se encontró el bloque exacto a reemplazar en \(relativePath). Léelo con `workspace_read` y copia el fragmento tal cual.")
+        }
+        let updated = current.replacingOccurrences(of: target, with: replacement)
+        try writeText(updated, to: relativePath)
+        return [
+            "ok": true,
+            "path": relativePath,
+            "lines": updated.components(separatedBy: "\n").count,
+            "bytes": updated.utf8.count
+        ]
+    }
+
+    /// Busca texto (literal, sin regex) en archivos de texto del workspace. Equivale a `rg` básico.
+    static func search(query: String, subpath: String = "") throws -> [[String: Any]] {
+        let needle = query.trimmed
+        guard !needle.isEmpty else { return [] }
+        let items = try listFiles(subpath: subpath)
+        var hits: [[String: Any]] = []
+        for item in items where (item["type"] as? String) == "file" {
+            guard let rel = item["path"] as? String,
+                  let text = try? readTextRaw(at: rel),
+                  !text.prefix(4096).contains("\0")
+            else { continue }
+            let lines = text.components(separatedBy: "\n")
+            for (idx, line) in lines.enumerated() where line.range(of: needle, options: .caseInsensitive) != nil {
+                hits.append([
+                    "path": rel,
+                    "line": idx + 1,
+                    "text": String(line.trimmed.prefix(240))
+                ])
+                if hits.count >= 120 { return hits }
+            }
+        }
+        return hits
     }
 
     static func writeText(_ text: String, to relativePath: String) throws {

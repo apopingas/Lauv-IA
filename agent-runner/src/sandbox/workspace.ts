@@ -96,6 +96,50 @@ export class SessionWorkspace {
     };
   }
 
+  /** Busca texto literal (sin distinguir mayúsculas) en archivos de texto. Equivale a `rg` básico. */
+  searchFiles(query: string, subpath = ""): Array<{ path: string; line: number; text: string }> {
+    const needle = query.trim();
+    if (!needle) return [];
+    const files = this.listFiles(subpath, 6);
+    const hits: Array<{ path: string; line: number; text: string }> = [];
+    const lowerNeedle = needle.toLowerCase();
+    for (const f of files) {
+      if (f.type !== "file") continue;
+      let raw: string;
+      try {
+        raw = fs.readFileSync(this.resolveSafe(f.path), "utf8");
+      } catch {
+        continue;
+      }
+      if (raw.includes("\0")) continue; // binario
+      const lines = raw.split(/\r?\n/);
+      for (let i = 0; i < lines.length; i++) {
+        if (lines[i].toLowerCase().includes(lowerNeedle)) {
+          hits.push({ path: f.path, line: i + 1, text: lines[i].trim().slice(0, 240) });
+          if (hits.length >= 120) return hits;
+        }
+      }
+    }
+    return hits;
+  }
+
+  /** Escribe bytes decodificados desde base64 (para .zip y otros binarios subidos desde iOS). */
+  writeBinaryBase64(filePath: string, base64: string): Record<string, unknown> {
+    const full = this.resolveSafe(filePath);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    const buf = Buffer.from(base64, "base64");
+    fs.writeFileSync(full, buf);
+    return { ok: true, path: filePath, bytes: buf.length };
+  }
+
+  /** Lista las entradas de un ZIP sin extraerlo (para informar al agente de lo que contiene). */
+  zipEntryNames(zipPath: string): string[] {
+    const fullZip = this.resolveSafe(zipPath);
+    if (!fs.existsSync(fullZip)) return [];
+    const zip = new AdmZip(fullZip);
+    return zip.getEntries().map((e) => e.entryName.replace(/\\/g, "/")).filter(Boolean);
+  }
+
   writeFile(filePath: string, content: string): Record<string, unknown> {
     const full = this.resolveSafe(filePath);
     fs.mkdirSync(path.dirname(full), { recursive: true });

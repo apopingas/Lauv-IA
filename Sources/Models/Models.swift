@@ -60,35 +60,34 @@ enum AIProvider: String, CaseIterable, Identifiable {
     var defaultModel: String {
         switch self {
         case .groq: return "openai/gpt-oss-120b"
-        case .gemini: return "gemini-4-hydrogen"
-        case .nvidia: return "moonshotai/kimi-k3.1-pro"
+        case .gemini: return "gemini-2.5-flash"
+        case .nvidia: return "meta/llama-3.3-70b-instruct"
         }
     }
 
     /// Únicamente los modelos activos de chat/texto (oculta modelos de generación de imágenes como flux.1-schnell).
+    /// Verifica siempre que existan con «Cargar modelos disponibles» en Ajustes: los IDs cambian con el tiempo.
     var suggestedModels: [String] {
         switch self {
         case .gemini:
             return [
-                "gemini-4-hydrogen",
-                "gemini-3.8-flash",
-                "gemini-3.5-flash-lite",
-                "gemma-4"
+                "gemini-2.5-flash",
+                "gemini-2.5-pro",
+                "gemini-2.5-flash-lite"
             ]
         case .nvidia:
             return [
-                "mistralai/mistral-large-4",
-                "minimaxai/minimax-m3.1-flash",
-                "z-ai/glm-5.3-flash",
-                "moonshotai/kimi-k3.1-pro",
-                "nvidia/nemotron-3-ultra-550b",
-                "nvidia/nemotron-3.5-lightning-30b"
+                "meta/llama-3.3-70b-instruct",
+                "deepseek-ai/deepseek-v3.1-terminus",
+                "qwen/qwen3-coder-480b-a35b-instruct",
+                "moonshotai/kimi-k2-instruct",
+                "mistralai/mistral-large-2-instruct"
             ]
         case .groq:
             return [
                 "openai/gpt-oss-120b",
-                "qwen/qwen3.8-27b",
-                "openai/gpt-oss-20b"
+                "openai/gpt-oss-20b",
+                "qwen/qwen3-32b"
             ]
         }
     }
@@ -116,28 +115,33 @@ enum AIProvider: String, CaseIterable, Identifiable {
     /// Límite máximo de ventana de contexto (tokens) por modelo.
     static func maxContext(for model: String) -> Int {
         switch model {
-        case "gemma-4":
-            return 262_000
-        case "openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b":
-            return 128_000
-        case "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite",
-             "mistralai/mistral-large-4", "minimaxai/minimax-m3.1-flash", "z-ai/glm-5.3-flash",
-             "moonshotai/kimi-k3.1-pro", "nvidia/nemotron-3-ultra-550b", "nvidia/nemotron-3.5-lightning-30b":
+        case "gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite":
             return 1_000_000
+        case "qwen/qwen3-coder-480b-a35b-instruct":
+            return 256_000
+        case "openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3-32b",
+             "meta/llama-3.3-70b-instruct", "deepseek-ai/deepseek-v3.1-terminus",
+             "moonshotai/kimi-k2-instruct", "mistralai/mistral-large-2-instruct":
+            return 128_000
         default:
             return 128_000
         }
     }
 
-    /// Modelos retirados o limitados por los proveedores; si hay uno guardado se sustituye por el predeterminado.
+    /// Modelos retirados o inventados que ya no deben ofrecerse ni restaurarse desde una copia.
+    /// (Históricamente aquí hubo IDs inexistentes como «gemini-4-hydrogen» o «qwen/qwen3.8-27b».)
     static let retiredModels: Set<String> = [
-        "llama-3.3-70b-versatile", "llama-3.1-8b-instant", "qwen/qwen3-32b",
+        // IDs sugeridos en versiones anteriores que no existen en los catálogos reales.
+        "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemma-4",
+        "mistralai/mistral-large-4", "minimaxai/minimax-m3.1-flash", "z-ai/glm-5.3-flash",
+        "moonshotai/kimi-k3.1-pro", "nvidia/nemotron-3-ultra-550b", "nvidia/nemotron-3.5-lightning-30b",
+        "qwen/qwen3.8-27b",
+        // Retirados de verdad por Groq/NVIDIA.
+        "llama-3.3-70b-versatile", "llama-3.1-8b-instant",
         "meta-llama/llama-4-scout-17b-16e-instruct",
-        "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro",
         "gemini-2.0-flash", "gemini-2.0-flash-lite", "gemini-3.6-flash",
-        "meta/llama-3.3-70b-instruct", "nvidia/llama-3.1-nemotron-70b-instruct",
-        "deepseek-ai/deepseek-r1", "qwen/qwen2.5-coder-32b-instruct",
-        "mistralai/mistral-large-2-instruct"
+        "nvidia/llama-3.1-nemotron-70b-instruct",
+        "deepseek-ai/deepseek-r1", "qwen/qwen2.5-coder-32b-instruct"
     ]
 
     var keyHint: String {
@@ -192,6 +196,18 @@ struct AgentStep: Identifiable, Equatable, Sendable, Codable {
     var command: String? = nil
     var exitCode: Int? = nil
     var isDone: Bool = false
+    /// Duración real del paso en milisegundos (como «Edited file 18ms» de un agente CLI).
+    var durationMs: Int? = nil
+    /// Texto narrativo del agente ANTES de este paso (lo que va diciendo mientras trabaja).
+    var narrative: String? = nil
+
+    /// «18ms», «1.2s», «5.4s» según magnitud.
+    var durationLabel: String? {
+        guard let ms = durationMs, ms >= 0 else { return nil }
+        if ms < 1000 { return "\(ms)ms" }
+        let s = Double(ms) / 1000.0
+        return s < 10 ? String(format: "%.1fs", s) : "\(Int(s.rounded()))s"
+    }
 }
 
 struct ChatMessage: Identifiable, Equatable, Sendable, Codable {
@@ -328,6 +344,10 @@ struct AIConfig: Sendable {
     let systemPrompt: String
     let historyLimit: Int
     var webSearchEnabled: Bool = false
+    /// Temperatura: baja (0.2) cuando se trabaja como agente de código, normal (0.7) en chat.
+    var temperature: Double = 0.7
+    /// True cuando las herramientas del agente están disponibles en este turno.
+    var agentToolsEnabled: Bool = false
 }
 
 // MARK: - Keychain
@@ -393,7 +413,15 @@ enum KeychainStore {
 final class SettingsStore: ObservableObject {
     /// Presentación e idioma (parte común del prompt por defecto).
     static let identityPrompt =
-        "Tu nombre es Lauv. Hablas como una persona real en chat: cercana, directa y natural, sin sonar robótico ni usar relleno corporativo. Responde siempre en el idioma del usuario. Cuando te pidan revisar, investigar, abrir o modificar algo, responde primero con algo natural y rápido (por ejemplo: «Okei, ya lo reviso y te digo qué veo»), ejecuta tus herramientas en lote en ese mismo turno sin quedarte solo anunciando el plan, ve contando lo que encuentras de a poco y al terminar cierra natural («Listo, ya revisé…» o «Actualizado, ahora sí ábrelo»)."
+        "Tu nombre es Lauv. Hablas como una persona real en chat: cercana, directa y natural, sin sonar robótico ni usar relleno corporativo. Responde siempre en el idioma del usuario. Cuando te pidan revisar, investigar, abrir o modificar algo, responde primero con algo natural y rápido (por ejemplo: «Okei, ya lo reviso y te digo qué veo»), ejecuta tus herramientas en lote en ese mismo turno sin quedarte solo anunciando el plan, ve contando lo que encuentras de a poco y al terminar cierra natural («Listo, ya revisé…» o «Actualizado, ahora sí ábrelo»).\n\n" +
+        "Modo agente (obligatorio cuando tienes herramientas disponibles):\n" +
+        "1. Explora antes de tocar: lista el workspace/proyecto, busca el código relevante (`workspace_search`) y lee los archivos completos que vayas a cambiar.\n" +
+        "2. Trabaja hasta terminar: no te detengas tras anunciar un plan; ejecuta las herramientas en este turno, lee el resultado y continúa hasta que la tarea esté verificada.\n" +
+        "3. Edita con precisión: prefiere `workspace_patch` (bloque exacto) sobre reescribir archivos enteros; usa `workspace_write` solo para archivos nuevos o reescrituras completas.\n" +
+        "4. Verifica siempre tus cambios: vuelve a leer lo editado o ejecuta comprobaciones (`execute_javascript` para JS, o deja constancia de qué falta verificar en el runner) antes de concluir.\n" +
+        "5. Si una herramienta falla, lee el error, ajusta los argumentos e inténtalo de nuevo (máx. 2-3 intentos) antes de rendirte; nunca inventes un resultado.\n" +
+        "6. Sé proporcional: cambios pequeños y focalizados; no refactorices ni reescribas lo que no se te pidió.\n" +
+        "7. Al terminar, resume qué revisaste, qué cambiaste y qué quedó pendiente, de forma breve y natural."
 
     /// Reglas de formato y de creación de archivos PDF/Word que usa la app (no tocar sin revisar Export/DocumentFiles).
     static let formatRules =
@@ -567,7 +595,7 @@ final class SettingsStore: ObservableObject {
         if !memory.isEmpty {
             prompt += "\n\nInformación personal del usuario (tenla en cuenta para personalizar tus respuestas sin repetirla innecesariamente):\n" + memory
         }
-        if let data = UserDefaults.standard.data(forKey: "lauv.skills"),
+        if let data = UserDefaults.standard.data(forKey: SkillStorage.key),
            let skills = try? JSONDecoder().decode([Skill].self, from: data) {
             let active = skills.filter(\.isEnabled)
             if !active.isEmpty {
@@ -618,7 +646,7 @@ final class SettingsStore: ObservableObject {
     /// Configuración para un proveedor concreto (el enrutamiento automático fuerza Orion).
     func makeConfig(for provider: AIProvider) -> AIConfig {
         let cleanModel = model(for: provider).trimmed
-        return AIConfig(
+        var config = AIConfig(
             provider: provider,
             apiKey: key(for: provider),
             model: cleanModel.isEmpty ? provider.defaultModel : cleanModel,
@@ -626,5 +654,14 @@ final class SettingsStore: ObservableObject {
             historyLimit: historyLimit,
             webSearchEnabled: provider == .gemini && webSearchEnabled
         )
+        // Modo agente «siempre disponible»: las herramientas se ofrecen en cada turno de
+        // chat (salvo que vengas del runner, que tiene su propio loop) y la temperatura baja
+        // para que el tool-calling sea preciso. Sin workspace/archivos las tools de workspace
+        // simplemente devuelven listas vacías.
+        // Las herramientas se ofrecen SIEMPRE en el chat local (sin heurística de keywords):
+        // el modelo decide si las necesita. Con temperatura baja el tool-calling es preciso.
+        config.agentToolsEnabled = true
+        config.temperature = 0.2
+        return config
     }
 }

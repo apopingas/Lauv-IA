@@ -90,6 +90,7 @@ struct AIService: Sendable {
     static let shared = AIService(session: makeSession())
 
     private let session: URLSession
+    /// Temperatura por defecto (chat). El modo agente usa `config.temperature` (0.2).
     private static let temperature = 0.7
 
     init(session: URLSession) {
@@ -132,7 +133,7 @@ struct AIService: Sendable {
         credentials: ToolCredentials = .empty,
         onThinking: (@Sendable (String) -> Void)? = nil,
         onSources: (@Sendable ([WebSource]) -> Void)? = nil,
-        onStep: (@Sendable (AgentStep.Kind, String, Bool) -> Void)? = nil,
+        onStep: (@Sendable (AgentStep.Kind, String, Bool, Int?, String?) -> Void)? = nil,
         onArtifact: (@Sendable (ArtifactItem) -> Void)? = nil,
         onFile: (@Sendable (GeneratedFile) -> Void)? = nil,
         onUsage: (@Sendable (Int) -> Void)? = nil
@@ -150,7 +151,10 @@ struct AIService: Sendable {
                     )
                     guard !turns.isEmpty else { throw AIError.emptyResponse }
 
-                    if credentials.hasAny || Self.shouldEnableAgentTools(turns: turns) {
+                    // Herramientas SIEMPRE disponibles en el chat local: el modelo decide si
+                    // las necesita en este turno (ya no hay heurística de palabras clave, que
+                    // dejaba la app como chat simple en la mayoría de peticiones).
+                    if config.agentToolsEnabled || credentials.hasAny {
                         try await self.runAgentLoop(
                             turns: turns,
                             key: key,
@@ -194,29 +198,11 @@ struct AIService: Sendable {
         }
     }
 
+    /// Las herramientas del agente local están siempre disponibles: el modelo decide si
+    /// las usa en este turno. (Antes una heurística de palabras clave las desactivaba en
+    /// la mayoría de peticiones, y además leía la clave equivocada de Skills.)
     private static func shouldEnableAgentTools(turns: [ChatMessage]) -> Bool {
-        if let data = UserDefaults.standard.data(forKey: "lauv.skills"),
-           let skills = try? JSONDecoder().decode([Skill].self, from: data),
-           skills.contains(where: \.isEnabled) {
-            return true
-        }
-        if turns.contains(where: { $0.files.contains(where: { $0.kind == .zip }) }) {
-            return true
-        }
-        if let files = try? WorkspaceManager.listFiles(), !files.isEmpty {
-            return true
-        }
-        let lastText = turns.last(where: { $0.role == .user })?.text.lowercased() ?? ""
-        let keywords = [
-            "skill", "habilidad", "zip", "descomprim", "comprim", "workspace",
-            "artifact", "html", "página web", "pagina web", "sitio web", "diagrama", "svg",
-            "http://", "https://", "descarga", "navegador", "browser", "abre ", "visita ",
-            "javascript", "ejecuta", "calcula", "código", "codigo",
-            "portapapeles", "clipboard", "calendario", "evento", "recordatorio", "notificación", "notificacion",
-            "recuerda", "hablamos", "chat anterior", "sesión", "sesion",
-            "archivo", "documento", "pdf", "word", "docx", "csv", "excel", "xlsx", "json", "xml", "yaml", "sql", "script", "exporta", "genera un", "crea un", "hazme un"
-        ]
-        return keywords.contains(where: { lastText.contains($0) })
+        true
     }
 
     /// Crea una imagen usando NVIDIA NIM (`black-forest-labs/flux.1-schnell`, con respaldo automático a
@@ -602,7 +588,7 @@ struct AIService: Sendable {
             var body: [String: Any] = [
                 "model": config.model,
                 "messages": messages,
-                "temperature": temperature
+                "temperature": config.agentToolsEnabled ? config.temperature : Self.temperature
             ]
             if stream {
                 body["stream"] = true
@@ -653,7 +639,7 @@ struct AIService: Sendable {
             }
             var body: [String: Any] = [
                 "contents": contents,
-                "generationConfig": ["temperature": temperature]
+                "generationConfig": ["temperature": config.agentToolsEnabled ? config.temperature : Self.temperature]
             ]
             if !system.isEmpty { body["systemInstruction"] = ["parts": [["text": system]]] }
             if config.webSearchEnabled && stream {
@@ -732,7 +718,7 @@ struct AIService: Sendable {
         onText: @escaping (String) -> Void,
         onThinking: (@Sendable (String) -> Void)?,
         onSources: (@Sendable ([WebSource]) -> Void)?,
-        onStep: (@Sendable (AgentStep.Kind, String, Bool) -> Void)?,
+        onStep: (@Sendable (AgentStep.Kind, String, Bool, Int?, String?) -> Void)?,
         onArtifact: (@Sendable (ArtifactItem) -> Void)?,
         onFile: (@Sendable (GeneratedFile) -> Void)?,
         onUsage: (@Sendable (Int) -> Void)?
@@ -759,7 +745,7 @@ struct AIService: Sendable {
                 var body: [String: Any] = [
                     "model": config.model,
                     "messages": messages,
-                    "temperature": Self.temperature,
+                    "temperature": config.temperature,
                     "stream": true,
                     "stream_options": ["include_usage": true]
                 ]
@@ -773,31 +759,35 @@ struct AIService: Sendable {
                 )
 
                 var roundText = ""
-                var needsSeparator = emittedAnyText
+                // Buffer por ronda: el texto se muestra SOLO si la ronda no trae tools
+                // (respuesta final). Con tools va como narrativa del timeline.
+                var roundBuffer = ""
+                var lastNarrativeFlush = Date()
                 let toolCalls = try await self.consume(
                     request,
                     format: .openAI,
                     config: config,
                     allowEmptyText: true,
                     onText: { chunk in
-                        if needsSeparator {
-                            needsSeparator = false
-                            onText("\n\n")
-                        }
-                        emittedAnyText = true
+                        roundBuffer += chunk
                         roundText += chunk
-                        onText(chunk)
+                        // Narrativa en vivo: publica un step "working" con el texto parcial.
+                        if Date().timeIntervalSince(lastNarrativeFlush) > 0.4 {
+                            lastNarrativeFlush = Date()
+                            onStep?(.workspace, "Trabajando…", false, nil, roundText.trimmed.isEmpty ? nil : roundText.trimmed)
+                        }
                     },
                     onThinking: onThinking,
                     onSources: onSources,
                     onUsage: onUsage
                 )
-                guard !toolCalls.isEmpty else { return }
-
-                if !emittedAnyText {
-                    emittedAnyText = true
-                    onText("Okei, ya lo reviso y te digo qué veo.\n\n")
-                    try? await Task.sleep(nanoseconds: 450_000_000)
+                guard !toolCalls.isEmpty else {
+                    if !roundBuffer.isEmpty {
+                        if emittedAnyText { onText("\n\n") }
+                        emittedAnyText = true
+                        onText(roundBuffer)
+                    }
+                    return
                 }
 
                 let serializedCalls: [[String: Any]] = toolCalls.map { call in
@@ -812,18 +802,30 @@ struct AIService: Sendable {
                 }
                 messages.append(["role": "assistant", "content": roundText, "tool_calls": serializedCalls])
 
+                var editedAnyFile = false
                 for call in toolCalls {
                     try Task.checkCancellation()
                     let preview = AgentToolExecutor.preview(for: call)
-                    onStep?(preview.kind, preview.title, false)
+                    // Texto intermedio de esta ronda → narrativa del timeline (no respuesta final)
+                    let narrative = roundText.trimmed.isEmpty ? nil : roundText.trimmed
+                    onStep?(preview.kind, preview.title, false, nil, narrative)
+                    let stepStart = Date()
                     let result = await AgentToolExecutor.execute(call, credentials: credentials)
-                    onStep?(result.stepKind, result.stepTitle, true)
+                    let durationMs = max(1, Int(Date().timeIntervalSince(stepStart) * 1000))
+                    onStep?(result.stepKind, result.stepTitle, true, durationMs, nil)
                     if let artifact = result.createdArtifact { onArtifact?(artifact) }
                     if let file = result.createdFile { onFile?(file) }
+                    if call.name == "workspace_write" || call.name == "workspace_patch" { editedAnyFile = true }
                     messages.append([
                         "role": "tool",
                         "tool_call_id": call.id,
                         "content": result.output
+                    ])
+                }
+                if editedAnyFile {
+                    messages.append([
+                        "role": "user",
+                        "content": "[Recordatorio del sistema]: Editaste archivos. Verifica tus cambios (leyendo el resultado con `workspace_read` o buscando con `workspace_search`) antes de concluir."
                     ])
                 }
             }
@@ -863,7 +865,7 @@ struct AIService: Sendable {
                 try Task.checkCancellation()
                 var body: [String: Any] = [
                     "contents": contents,
-                    "generationConfig": ["temperature": Self.temperature]
+                    "generationConfig": ["temperature": config.temperature]
                 ]
                 if !system.isEmpty { body["systemInstruction"] = ["parts": [["text": system]]] }
                 if !tools.isEmpty { body["tools"] = tools }
@@ -876,31 +878,33 @@ struct AIService: Sendable {
                 )
 
                 var roundText = ""
-                var needsSeparator = emittedAnyText
+                // Buffer por ronda: solo se vuelca a la respuesta si la ronda no trae tools.
+                var roundBuffer = ""
+                var lastNarrativeFlush = Date()
                 let toolCalls = try await self.consume(
                     request,
                     format: .gemini,
                     config: config,
                     allowEmptyText: true,
                     onText: { chunk in
-                        if needsSeparator {
-                            needsSeparator = false
-                            onText("\n\n")
-                        }
-                        emittedAnyText = true
+                        roundBuffer += chunk
                         roundText += chunk
-                        onText(chunk)
+                        if Date().timeIntervalSince(lastNarrativeFlush) > 0.4 {
+                            lastNarrativeFlush = Date()
+                            onStep?(.workspace, "Trabajando…", false, nil, roundText.trimmed.isEmpty ? nil : roundText.trimmed)
+                        }
                     },
                     onThinking: onThinking,
                     onSources: onSources,
                     onUsage: onUsage
                 )
-                guard !toolCalls.isEmpty else { return }
-
-                if !emittedAnyText {
-                    emittedAnyText = true
-                    onText("Okei, ya lo reviso y te digo qué veo.\n\n")
-                    try? await Task.sleep(nanoseconds: 450_000_000)
+                guard !toolCalls.isEmpty else {
+                    if !roundBuffer.isEmpty {
+                        if emittedAnyText { onText("\n\n") }
+                        emittedAnyText = true
+                        onText(roundBuffer)
+                    }
+                    return
                 }
 
                 var modelParts: [[String: Any]] = []
@@ -918,20 +922,28 @@ struct AIService: Sendable {
                 contents.append(["role": "model", "parts": modelParts])
 
                 var responseParts: [[String: Any]] = []
+                var editedAnyFile = false
                 for call in toolCalls {
                     try Task.checkCancellation()
                     let preview = AgentToolExecutor.preview(for: call)
-                    onStep?(preview.kind, preview.title, false)
+                    let narrative = roundText.trimmed.isEmpty ? nil : roundText.trimmed
+                    onStep?(preview.kind, preview.title, false, nil, narrative)
+                    let stepStart = Date()
                     let result = await AgentToolExecutor.execute(call, credentials: credentials)
-                    onStep?(result.stepKind, result.stepTitle, true)
+                    let durationMs = max(1, Int(Date().timeIntervalSince(stepStart) * 1000))
+                    onStep?(result.stepKind, result.stepTitle, true, durationMs, nil)
                     if let artifact = result.createdArtifact { onArtifact?(artifact) }
                     if let file = result.createdFile { onFile?(file) }
+                    if call.name == "workspace_write" || call.name == "workspace_patch" { editedAnyFile = true }
                     responseParts.append([
                         "functionResponse": [
                             "name": call.name,
                             "response": ["result": result.output]
                         ]
                     ])
+                }
+                if editedAnyFile {
+                    responseParts.append(["text": "[Recordatorio del sistema]: Editaste archivos. Verifica tus cambios (leyendo el resultado con `workspace_read` o buscando con `workspace_search`) antes de concluir."])
                 }
                 contents.append(["role": "user", "parts": responseParts])
             }
