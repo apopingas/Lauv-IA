@@ -39,7 +39,7 @@ final class ChatViewModel: ObservableObject {
     /// Sesión persistente del runner por conversación (mismo workspace/historial en el servidor).
     private var runnerSessionByChat: [UUID: String] = [:]
     /// Sesión de runner del chat activo (restaurada al abrir la conversación).
-    private(set) var runnerSessionId: String? { runnerSessionByChat[currentID ?? UUID()] }
+    var runnerSessionId: String? { currentID.flatMap { runnerSessionByChat[$0] } }
 
     // MARK: Conexión con SwiftData
 
