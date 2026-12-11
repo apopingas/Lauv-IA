@@ -39,7 +39,7 @@ enum AIError: LocalizedError {
         case .unavailable(let p, let code):
             return "\(p.displayName) está saturado o no disponible en este momento (\(code)). Inténtalo de nuevo en unos minutos o cambia a \(p.alternativesText)."
         case .tooLarge:
-            return "El mensaje o los archivos adjuntos son demasiado grandes para el proveedor. Prueba con archivos más pequeños."
+            return "El mensaje o los archivos adjuntos son demasiado grandes para el proveedor. Prueba con archivos más pequeños o continúa la conversación para que el archivo deje de reenviarse."
         case .server(let code, let detail):
             return "El servicio devolvió un error (\(code))." + Self.suffix(detail)
         case .network(let error):
@@ -548,7 +548,24 @@ struct AIService: Sendable {
                     }
                 case .pdf:
                     if keep && allowBinary {
-                        binaryFiles.append(file)
+                        // PDF grande (o ya sin binario): viaja como texto extraído,
+                        // mucho más ligero que el binario en base64 inline.
+                        var extracted = file.text?.trimmed ?? ""
+                        if extracted.isEmpty, let data = file.data, data.count > 500_000 {
+                            extracted = AttachmentLoader.extractPDFText(data)
+                        }
+                        let isLarge = (file.data?.count ?? 0) > 500_000
+                        if file.data == nil || (isLarge && !extracted.isEmpty) {
+                            if !extracted.isEmpty {
+                                contentBlocks.append(textBlock(for: file.copy(withText: extracted)))
+                            } else if let data = file.data {
+                                binaryFiles.append(file.copy(withData: data))
+                            } else {
+                                notes.append("[Se adjuntó el PDF «\(file.name)»; no se pudo leer.]")
+                            }
+                        } else {
+                            binaryFiles.append(file)
+                        }
                     } else {
                         notes.append("[Se adjuntó el PDF «\(file.name)»; no se reenvía.]")
                     }

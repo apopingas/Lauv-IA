@@ -1,3 +1,4 @@
+import PDFKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -28,6 +29,18 @@ struct FileAttachment: Identifiable, Equatable, Sendable, Codable {
     var sizeLabel: String {
         ByteCountFormatter.string(fromByteCount: Int64(byteCount), countStyle: .file)
     }
+
+    /// Copia con texto extraído (PDF grande enviado como texto a Gemini).
+    func copy(withText text: String) -> FileAttachment {
+        FileAttachment(id: id, name: name, kind: kind, mimeType: mimeType,
+                       byteCount: byteCount, data: nil, text: text)
+    }
+
+    /// Copia conservando el binario (cuando no hubo texto extraíble).
+    func copy(withData data: Data) -> FileAttachment {
+        FileAttachment(id: id, name: name, kind: kind, mimeType: mimeType,
+                       byteCount: byteCount, data: data, text: nil)
+    }
 }
 
 // MARK: - Errores de carga
@@ -43,7 +56,7 @@ enum AttachmentError: LocalizedError {
         case .unreadable(let name):
             return "No se pudo leer «\(name)». Si está en iCloud, descárgalo primero y vuelve a intentarlo."
         case .tooLarge(let name):
-            return "«\(name)» supera el límite de 10 MB."
+            return "«\(name)» supera el límite de 20 MB."
         case .unsupported(let name):
             return "«\(name)» no es un formato compatible. Usa PDF, imágenes o archivos de texto y código."
         case .limit(let text):
@@ -60,7 +73,7 @@ enum AttachmentLoader {
         case image(Data)
     }
 
-    static let maxFileBytes = 10 * 1024 * 1024
+    static let maxFileBytes = 20 * 1024 * 1024
     static let maxTotalFileBytes = 12 * 1024 * 1024
     static let maxTextCharacters = 120_000
 
@@ -83,6 +96,22 @@ enum AttachmentLoader {
         types.append(contentsOf: extensions.compactMap { UTType(filenameExtension: $0) })
         return types
     }()
+
+    /// Extrae el texto de un PDF con PDFKit (sin red). {} si es escaneado/imagen.
+    static func extractPDFText(_ data: Data, maxChars: Int = 120_000) -> String {
+        guard let doc = PDFDocument(data: data) else { return "" }
+        var out = ""
+        for i in 0..<doc.pageCount {
+            if let page = doc.page(at: i), let s = page.string, !s.trimmed.isEmpty {
+                out += s + "\n"
+            }
+            if out.count >= maxChars { break }
+        }
+        let trimmed = out.trimmed
+        return trimmed.count > maxChars
+            ? String(trimmed.prefix(maxChars)) + "\n[…texto del PDF recortado…]"
+            : trimmed
+    }
 
     /// Lee el archivo fuera del hilo principal y libera el acceso de seguridad al terminar.
     static func load(_ url: URL) async throws -> Loaded {
@@ -109,9 +138,15 @@ enum AttachmentLoader {
         let ext = url.pathExtension.lowercased()
 
         if ext == "pdf" {
+            // Conserva el binario solo si es ligero; en caso contrario guarda el texto
+            // extraído (sin binario) para que Gemini lo reciba como texto y no reviente
+            // el límite de petición inline (~20 MB tras base64).
+            let extracted = Self.extractPDFText(data)
+            let keepBinary = data.count <= 5 * 1024 * 1024
             return .file(FileAttachment(
                 name: name, kind: .pdf, mimeType: "application/pdf",
-                byteCount: data.count, data: data, text: nil
+                byteCount: data.count, data: keepBinary ? data : nil,
+                text: extracted.isEmpty ? nil : extracted
             ))
         }
 

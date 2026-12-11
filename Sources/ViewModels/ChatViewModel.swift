@@ -823,10 +823,10 @@ final class ChatViewModel: ObservableObject {
         // 1. Archivos adjuntos, imágenes o enlaces -> Orion (Gemini)
         if hasFiles || hasImages || hasLinks {
             if hasGemini {
-                return make(.gemini, model: hasFiles ? "gemini-3.8-flash" : "gemini-4-hydrogen")
+                return make(.gemini, model: settings.geminiModel)
             }
             if hasNvidia {
-                return make(.nvidia, model: "mistralai/mistral-large-4")
+                return make(.nvidia, model: settings.nvidiaModel)
             }
         }
 
@@ -838,10 +838,10 @@ final class ChatViewModel: ObservableObject {
 
         if isCode || isPlan {
             if hasNvidia {
-                return make(.nvidia, model: isCode ? "moonshotai/kimi-k3.1-pro" : "nvidia/nemotron-3-ultra-550b")
+                return make(.nvidia, model: settings.nvidiaModel)
             }
             if hasGemini {
-                return make(.gemini, model: "gemini-3.8-flash")
+                return make(.gemini, model: settings.geminiModel)
             }
         }
 
@@ -850,10 +850,10 @@ final class ChatViewModel: ObservableObject {
             return make(.groq, model: text.count <= 60 ? "openai/gpt-oss-20b" : "openai/gpt-oss-120b")
         }
         if hasGemini {
-            return make(.gemini, model: "gemini-4-hydrogen")
+            return make(.gemini, model: settings.geminiModel)
         }
         if hasNvidia {
-            return make(.nvidia, model: "moonshotai/kimi-k3.1-pro")
+            return make(.nvidia, model: settings.nvidiaModel)
         }
         return settings.makeConfig()
     }

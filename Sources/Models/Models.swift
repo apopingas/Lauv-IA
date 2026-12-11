@@ -61,7 +61,7 @@ enum AIProvider: String, CaseIterable, Identifiable {
         switch self {
         case .groq: return "openai/gpt-oss-120b"
         case .gemini: return "gemini-2.5-flash"
-        case .nvidia: return "meta/llama-3.3-70b-instruct"
+        case .nvidia: return "moonshotai/kimi-k3.1-pro"
         }
     }
 
@@ -77,11 +77,12 @@ enum AIProvider: String, CaseIterable, Identifiable {
             ]
         case .nvidia:
             return [
-                "meta/llama-3.3-70b-instruct",
-                "deepseek-ai/deepseek-v3.1-terminus",
-                "qwen/qwen3-coder-480b-a35b-instruct",
-                "moonshotai/kimi-k2-instruct",
-                "mistralai/mistral-large-2-instruct"
+                "moonshotai/kimi-k3.1-pro",
+                "nvidia/nemotron-3-ultra-550b",
+                "nvidia/nemotron-3.5-lightning-30b",
+                "mistralai/mistral-large-4",
+                "minimaxai/minimax-m3.1-flash",
+                "z-ai/glm-5.3-flash"
             ]
         case .groq:
             return [
@@ -131,15 +132,11 @@ enum AIProvider: String, CaseIterable, Identifiable {
     /// Modelos retirados o inventados que ya no deben ofrecerse ni restaurarse desde una copia.
     /// (Históricamente aquí hubo IDs inexistentes como «gemini-4-hydrogen» o «qwen/qwen3.8-27b».)
     static let retiredModels: Set<String> = [
-        // IDs sugeridos en versiones anteriores que no existen en los catálogos reales.
-        "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemma-4",
-        "mistralai/mistral-large-4", "minimaxai/minimax-m3.1-flash", "z-ai/glm-5.3-flash",
-        "moonshotai/kimi-k3.1-pro", "nvidia/nemotron-3-ultra-550b", "nvidia/nemotron-3.5-lightning-30b",
-        "qwen/qwen3.8-27b",
-        // Retirados de verdad por Groq/NVIDIA.
+        // Los modelos que el usuario tenía guardados YA NO se sustituyen: si uno falla,
+        // el failover cambia de modelo dentro del mismo proveedor sin borrar su elección.
         "llama-3.3-70b-versatile", "llama-3.1-8b-instant",
         "meta-llama/llama-4-scout-17b-16e-instruct",
-        "gemini-2.0-flash", "gemini-2.0-flash-lite", "gemini-3.6-flash",
+        "gemini-2.0-flash", "gemini-2.0-flash-lite",
         "nvidia/llama-3.1-nemotron-70b-instruct",
         "deepseek-ai/deepseek-r1", "qwen/qwen2.5-coder-32b-instruct"
     ]
@@ -539,7 +536,11 @@ final class SettingsStore: ObservableObject {
         driveToken = KeychainStore.get("google_drive")
 
         func stored(_ key: String, _ provider: AIProvider) -> String {
-            guard let value = d.string(forKey: key), provider.suggestedModels.contains(value) else {
+            // Conserva el modelo que el usuario eligió aunque ya no esté en la lista
+            // sugerida: solo se sustituye si está vacío o en la lista de retirados.
+            // (Antes, cambiar el catálogo reiniciaba en silencio el modelo de NVIDIA.)
+            guard let value = d.string(forKey: key), !value.trimmed.isEmpty,
+                  !AIProvider.retiredModels.contains(value) else {
                 return provider.defaultModel
             }
             return value
